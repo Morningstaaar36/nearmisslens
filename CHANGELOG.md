@@ -8,6 +8,11 @@
 - Each task tab has a one-line description; the start page says where to begin.
 - A plain-language "How we know it works" page (`#method`) is linked from the footer, the data bar and the start page.
 - "Report a wrong verdict" (footer, every verdict card, method page) opens a prefilled issue on the project's tracker.
+- Every verdict has its limits beside it (missed near-misses, small samples, the records' date), not only in the footer.
+- Slow or failed loading: a seconds counter while the page loads, a timeout on every request, and a "Try again" button when the
+  server is slow, unreachable or a job fails; a lost connection during a job resumes the same job.
+- Results can be kept without an account: copy a link, save as PDF (print), download CSV, or download a file and open it later.
+  A shared copy says when it was made, and what a link or file carries is neutralised before it is shown.
 - Page title, description, canonical link, Open Graph and Twitter tags, and a preview image (`docs/img/social.png`).
 
 ## 1.0.1 (November 4, 2026)

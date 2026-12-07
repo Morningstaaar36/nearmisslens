@@ -14,13 +14,21 @@ const pct = v => `${Math.round(100 * v)}%`;
 const date = s => s ? new Date(s + "T12:00:00").toLocaleDateString("en-GB", {day: "numeric", month: "long", year: "numeric"}) : "";
 let INDEX = null, map = null, layer = null, pin = null, mapPlaced = false;  // placed: zoomed to the city or a corner while visible
 
-async function getJSON(url, opts) {
-  const r = await fetch(url, opts);
-  let body = null;
-  try { body = await r.json(); } catch (e) { /* not JSON */ }
-  if (!r.ok || !body) throw new Error((body && body.error) || `the server answered ${r.status}`);
-  if (body.error) throw new Error(body.error);
-  return body;
+const SLOW_MS = 30000, LIVE_MS = 90000;  // saved files answer fast; the live server may be starting up (a cold start can take a minute)
+async function getJSON(url, opts = {}) {
+  // a request that gives up with a plain message instead of waiting for ever; err.transient marks "try again" cases
+  const {timeout = SLOW_MS, ...init} = opts, ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), timeout);
+  const fail = (msg, transient) => Object.assign(new Error(msg), {transient});
+  try {
+    let r;
+    try { r = await fetch(url, {...init, signal: ctl.signal}); }
+    catch (e) { throw fail(e.name === "AbortError" ? `The server took longer than ${+(timeout / 1000).toFixed(1)} seconds to answer.` : "The server could not be reached. Check your connection.", true); }
+    let body = null;
+    try { body = await r.json(); } catch (e) { /* not JSON */ }
+    if (!r.ok || !body) throw fail((body && body.error) || `The server answered ${r.status}.`, r.status >= 500);
+    if (body.error) throw new Error(body.error);
+    return body;
+  } finally { clearTimeout(timer); }
 }
 
 let CITY = null;
@@ -34,10 +42,24 @@ function route() {
   return {city: q.get("city") || a, corner: q.get("c") || b};
 }
 
+const loadStart = Date.now();
+const loadTimer = setInterval(() => {
+  // while the first data loads: the seconds so far, and a plain word once it is slower than usual
+  const n = $("loadnote");
+  if (!n) { clearInterval(loadTimer); return; }
+  const t = Math.round((Date.now() - loadStart) / 1000);
+  n.textContent = t < 8 ? `Loading the city's data… ${t} s` : `Still loading… ${t} s. A server may be starting up; this can take up to a minute.`;
+}, 1000);
+
 function bootFailed(msg) {
-  // say so where a first-time visitor is looking, not only in the hidden side rail
+  // say so where a first-time visitor is looking, not only in the hidden side rail, and offer a retry
+  clearInterval(loadTimer);
   $("citynote").textContent = msg;
-  if ($("loadnote")) { $("loadnote").className = "verdict bad"; $("loadnote").textContent = `${msg} Reload the page to try again.`; }
+  if ($("loadnote")) {
+    $("loadnote").className = "jobfail"; $("loadnote").setAttribute("role", "alert");
+    $("loadnote").innerHTML = `<b>${esc(msg)}</b> <button type="button" id="bootretry">Try again</button>`;
+    $("bootretry").onclick = () => location.reload();
+  }
   if ($("scope")) $("scope").innerHTML = `<span>Data: not loaded.</span>`;
 }
 
@@ -139,6 +161,7 @@ const VIEWS = {review: () => showReview(), program: () => showProgram(), check: 
 
 function dispatch(r) {
   // one task per screen: the start screen, a task, or a corner's case
+  if (location.hash.startsWith("#shared=")) { showShared(location.hash.slice(8)); return; }
   const hit = r.corner && INDEX.corners.find(c => c.slug === r.corner);
   if (VIEWS[r.corner]) VIEWS[r.corner]();
   else if (hit) openCorner(hit);
@@ -175,8 +198,10 @@ function showStart() {
     card("#check", "Check a claim", "Is what was said about a corner true?", "check") +
     card("#corners", "Look up a corner", `The worst corners in ${esc(INDEX.city_name)}, and who must act.`, "corner") +
     `</ul><div id="sample"></div>` +
+    `<p class="legend"><label>Open a result you saved earlier: <input type="file" id="openfile" accept=".json,application/json"></label> <span id="openfilenote" role="status"></span></p>` +
     `<p class="legend">How do we know it works? <a href="#method">Read how verdicts are checked, in plain language</a>.</p></section>`;
   sampleResult();
+  $("openfile").onchange = ev => openFile(ev.target);
   coveredCities();
   loadDurations().then(fillDurations);
 }
@@ -191,20 +216,22 @@ function flowChart(nodes) {
 let SERVER = null;
 function serverInfo(fresh) {
   // the live server's cities, limits and service facts, asked once (again when fresh); null when it cannot be reached
-  if (!SERVER || fresh) SERVER = LIVE === null ? Promise.resolve(null) : getJSON(`${LIVE}cities`).catch(() => null);
+  if (!SERVER || fresh) SERVER = LIVE === null ? Promise.resolve(null) : getJSON(`${LIVE}cities`, {timeout: 20000}).catch(() => null);
   return SERVER;
 }
 const refreshStatus = () => { serverInfo(true); serviceStatus(); };
 
 async function serviceStatus() {
   // the task bar says whether live work is possible right now, and the footer says how old the records are
+  if (LIVE !== null && $("svc")) { $("svc").className = "svc"; $("svc").innerHTML = `<i></i>Connecting to the live server…`; }
   const d = await serverInfo(), el = $("svc"), svc = (d || {}).service || {};
   if (REPO && $("repolink")) $("repolink").href = REPO;
   const asof = svc.records_as_of || (INDEX || {}).asof;
   if (asof && $("footdate")) $("footdate").textContent = `Records as of ${date(asof)}.`;
   if (!el) return;
   if (LIVE === null) { el.className = "svc"; el.innerHTML = `<i></i>Saved results`; return; }
-  if (!d) { el.className = "svc down"; el.innerHTML = `<i></i>Live server not answering: saved results still open`; return; }
+  if (!d) { el.className = "svc down"; el.innerHTML = `<i></i>Live server not answering: saved results still open <button type="button" class="quiet" id="svcretry">Retry</button>`;
+    $("svcretry").onclick = refreshStatus; return; }
   const resets = svc.budget_resets_utc ? new Date(svc.budget_resets_utc).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}) : null;
   if (svc.budget_usd != null && svc.review_reserve_usd != null && Number(svc.budget_left_usd) < Number(svc.review_reserve_usd)) {
     // a review holds its worst case while it runs, so with less than that left new paid tasks wait for the next day
@@ -313,12 +340,23 @@ const VERDICT_INFO = {
     next: "Read the reasons before funding it."},
 };
 
-function verdictCard(v, extra) {
+function limitsNote(o = {}) {
+  // beside each verdict, not in the footer: what the record cannot see and how small the sample can be
+  const bits = ["Crash records hold only reported crashes. Near-misses and unreported crashes are missing, so a corner can be less safe than its record shows.",
+    "One corner's counts are a small sample: a few crashes either way can change a verdict."];
+  const n = Number(o.perYear);
+  if (o.perYear != null && Number.isFinite(n)) bits.push(`This estimate rests on about ${n} crash${n === 1 ? "" : "es"} a year of the kind the fix targets${n < 2 ? ", which is very few" : ""}.`);
+  if (/^\d{4}-\d\d-\d\d$/.test(o.asof || "")) bits.push(`Records run to ${date(o.asof)}; newer crashes may be missing.`);
+  bits.push("A screening aid, not engineering advice.");
+  return `<p class="limits"><b>Limits.</b> ${bits.map(esc).join(" ")}</p>`;
+}
+
+function verdictCard(v, extra, limits) {
   const i = VERDICT_INFO[v];
   if (!i) return "";
   return `<div class="vcard ${i.shape}"><div class="vsign ${i.shape}" aria-hidden="true"><span>${i.glyph}</span></div>` +
     `<div class="vtext"><p class="vlabel">${esc(i.label)}</p><p>${esc(i.meaning)}</p>` +
-    `<p class="vnext"><b>Next:</b> ${esc(i.next)}</p>${extra || ""}` +
+    `<p class="vnext"><b>Next:</b> ${esc(i.next)}</p>${extra || ""}${limits === undefined ? limitsNote() : limits}` +
     `<p class="legend">Looks wrong? <a class="report" href="#" rel="noopener" target="_blank">Report a wrong verdict</a></p></div></div>`;
 }
 
@@ -396,12 +434,219 @@ function working(kind, secs, step = 1) {
   return `<div class="working" role="status" aria-live="polite"><div class="bar" aria-hidden="true"><i style="width:${Math.min(95, 4 + 100 * t / usual).toFixed(0)}%"></i></div>` +
     `<p><span class="spin" aria-hidden="true"></span><b>${Math.round(t)} s</b> · running; usually ${minutes(usual)}</p>` +
     `<details><summary>What it does, in order</summary><ol class="legend">${list.map(x => `<li>${esc(x)}</li>`).join("")}</ol></details>` +
+    (t > 2 * usual ? `<p class="legend"><b>This is taking longer than usual.</b> Public map and data servers can be slow; you can keep waiting.</p>` : "") +
     `<p class="legend">Keep this page open; the result appears here.</p></div>`;
 }
 
+const JOB_MAX_MS = 30 * 60 * 1000;
+function jobFailed(box, msg, retry, note) {
+  box.innerHTML = `<div class="jobfail" role="alert"><p><b>${esc(msg)}</b></p>${note ? `<p class="legend">${esc(note)}</p>` : ""}` +
+    `<button type="button" class="retry">Try again</button></div>`;
+  box.querySelector(".retry").onclick = retry;
+}
+
+async function runJob({path, body, box, view, interval = 4000, step = 1, done}) {
+  // start a job on the live server and follow it: progress while it runs, and on a slow start, a lost connection, a
+  // failure or a timeout, a plain message with a button that tries again (resuming the same job when it was only the connection)
+  const start = () => runJob({path, body, box, view, interval, step, done});
+  box.innerHTML = working(view, 0, step);
+  let job;
+  try {
+    job = (await getJSON(`${LIVE}${path}`, {timeout: LIVE_MS, method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).job;
+  } catch (e) { jobFailed(box, e.message, start, e.transient ? "The server may be starting up. Nothing was started; try again in a moment." : ""); return; }
+  const began = Date.now();
+  const follow = async () => {
+    let lost = 0;
+    for (;;) {
+      await new Promise(ok => setTimeout(ok, interval));
+      if (Date.now() - began > JOB_MAX_MS) { jobFailed(box, "This is taking much longer than expected.", start, "The job may still be running; starting again runs it a second time."); return; }
+      let rec;
+      try { rec = await getJSON(`${LIVE}${path}/${encodeURIComponent(job)}`, {timeout: LIVE_MS}); }
+      catch (e) {
+        if (e.transient && ++lost < 4) { box.innerHTML = working(view, (Date.now() - began) / 1000, step) + `<p class="legend">Lost contact with the server; trying again…</p>`; continue; }
+        jobFailed(box, e.message, e.transient ? () => { box.innerHTML = working(view, (Date.now() - began) / 1000, step); follow(); } : start,
+          e.transient ? "The job may still be running on the server (it is kept 24 hours). Try again picks it up where it is." : ""); return;
+      }
+      lost = 0;
+      if (rec.status === "running") { box.innerHTML = working(view, rec.seconds, step); continue; }
+      if (rec.status === "failed") { jobFailed(box, rec.error || "The job failed.", start); return; }
+      done(rec.result);
+      return;
+    }
+  };
+  await follow();
+}
+
+
+// ---- portable results: a copy link, a PDF (the print dialog), a CSV and a file, with no account -------------------------
+const XR = {};
+let xrN = 0;
+const KINDS = {review: "Project review", check: "Claim check", program: "List review"};
+const reviewResult = r => r.status === "published" ? resultBlock("review", r, reviewBody(r)) : reviewBody(r);
+const checkResult = r => r.status === "published" ? resultBlock("check", r, checkBody(r)) : checkBody(r);
+const programResult = p => resultBlock("program", p, programBody(p));
+
+function resultBlock(kind, r, html) {
+  // the result with a bar to keep it: the data stays in the page, the buttons find it by number
+  const id = ++xrN;
+  XR[id] = {kind, r};
+  const sc = INDEX ? `${INDEX.city_name} · ${INDEX.crash_source || "crash records"} · records as of ${date(INDEX.asof)}` : "";
+  return `<div class="xresult" data-xr="${id}"><div class="printhead"><b>NearMissLens · ${esc(KINDS[kind])}</b><br>${esc(sc)}<br>` +
+    `Printed ${esc(new Date().toLocaleDateString("en-GB", {day: "numeric", month: "long", year: "numeric"}))} · a screening aid, not engineering advice</div>` +
+    `<div class="xbar" role="group" aria-label="Keep or share this result"><span class="legend">Keep this result:</span>` +
+    `<button type="button" class="quiet" data-act="link">Copy link</button><button type="button" class="quiet" data-act="pdf">Save as PDF</button>` +
+    `<button type="button" class="quiet" data-act="csv">Download CSV</button><button type="button" class="quiet" data-act="json">Download file</button>` +
+    `<span class="xnote" role="status" aria-live="polite"></span></div>${html}</div>`;
+}
+
+const csvCell = v => {
+  let t = String(v ?? "");
+  if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;  // a spreadsheet must not read a cell as a formula
+  return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+};
+
+function csvRows(kind, r) {
+  const rows = [["section", "item", "detail", "source"]], add = (...c) => rows.push(c);
+  const lab = v => (VERDICT_INFO[v] || {}).label || v || "";
+  if (kind === "review") {
+    const a = r.appraisal || {}, m = r.memo || {}, ans = {};
+    for (const x of m.answers || []) ans[x.objection] = x;
+    add("result", "verdict", lab(r.verdict), ""); add("result", "proposal", r.input || r.proposal || "", "");
+    add("result", "city", r.city_name || r.city || "", ""); add("result", "corner", typeof r.corner === "string" ? r.corner : (r.corner || {}).name || "", "");
+    add("result", "records as of", r.asof || "", "");
+    for (const x of a.reasons || []) add("reason", "", x, "");
+    for (const x of m.findings || []) add("finding", "", x.text, x.receipt);
+    for (const o of r.objections || []) {
+      add("objection", o.id, o.objection, `${o.receipt}: ${o.field} = ${o.value}`);
+      if (ans[o.id]) add("answer", o.id, ans[o.id].answer, ans[o.id].receipt);
+    }
+  } else if (kind === "check") {
+    add("result", "corner", r.corner || "", ""); add("result", "summary", r.summary || "", ""); add("result", "records as of", r.asof || "", "");
+    for (const c of r.claims || []) add("claim", c.verdict, c.claim, c.frame || "");
+    for (const f of r.findings || []) add("finding", "", f.text, f.receipt);
+    for (const x of r.sources || []) add("source", x.quote_check || "unchecked", x.quote, x.url);
+  } else {
+    const t = r.totals || {};
+    add("result", "proposals", t.proposals, ""); add("result", "reviewed", t.reviewed, "");
+    add("result", "injury crashes avoided a year if every supported project is built", t.avoided_per_year_if_supported_built ?? "", "");
+    for (const [g, label] of PROGRAM_GROUPS) for (const x of (r.groups || {})[g] || [])
+      add(label, proposalName(x.input), `avoided a year: ${x.injury_crashes_avoided_per_year ?? "n/a"}; cost: ${x.cost_usd ?? "not given"}`,
+        (x.reasons || []).map(q => typeof q === "string" ? q : (q.text || q.reason || "")).join(" | "));
+    for (const x of r.not_reviewed || []) add("not reviewed", x.input, x.reason || x.status, "");
+  }
+  return rows;
+}
+
+function saveFile(name, text, mime) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], {type: mime}));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+const b64u = bytes => { let t = ""; for (const b of bytes) t += String.fromCharCode(b); return btoa(t).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const SHARE_MAX = 3e6;  // bytes after unpacking: a link cannot make the page unpack more than this
+
+async function packResult(obj) {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  if (typeof CompressionStream !== "function") return "r." + b64u(bytes);
+  return "z." + b64u(new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer()));
+}
+
+// what a shared link or file can carry is treated as untrusted text: the four characters that make markup are swapped for
+// look-alikes, so no field can open a tag or an attribute wherever the page prints it
+const tame = (k, v) => k === "__proto__" ? undefined : typeof v === "string" ? v.replace(/[<>"']/g, c => ({"<": "＜", ">": "＞", '"': "”", "'": "’"}[c])) : v;
+
+function checkPayload(o) {
+  if (!o || o.app !== "NearMissLens" || o.v !== 1 || !KINDS[o.kind] || !o.r || typeof o.r !== "object" || Array.isArray(o.r))
+    throw new Error("This is not a NearMissLens result.");
+  return o;
+}
+
+async function unpackResult(t) {
+  if (t.length > 4e6 || !/^[rz]\.[A-Za-z0-9_-]+$/.test(t)) throw new Error("This link is not a NearMissLens result, or it was cut short.");
+  let bytes;
+  try { bytes = Uint8Array.from(atob(t.slice(2).replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0)); }
+  catch (e) { throw new Error("This link was cut short. Ask for it again, or use the saved file."); }
+  let text;
+  if (t[0] === "z") {
+    const rd = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader(), parts = [];
+    let n = 0;
+    try {
+      for (;;) {
+        const {done, value} = await rd.read();
+        if (done) break;
+        n += value.length;
+        if (n > SHARE_MAX) { await rd.cancel(); throw new Error("too big"); }
+        parts.push(value);
+      }
+    } catch (e) { throw new Error("This link could not be read. It may have been cut short."); }
+    text = await new Blob(parts).text();
+  } else text = new TextDecoder().decode(bytes);
+  try { return checkPayload(JSON.parse(text, tame)); } catch (e) { throw new Error(e.message.startsWith("This") ? e.message : "This link could not be read."); }
+}
+
+function shareFile(kind, r) { return {app: "NearMissLens", v: 1, kind, saved: new Date().toISOString(), page: location.origin + location.pathname, r}; }
+
+document.addEventListener("click", async e => {
+  const b = e.target.closest && e.target.closest(".xbar button[data-act]");
+  if (!b) return;
+  const box = b.closest(".xresult"), x = XR[box.dataset.xr], note = box.querySelector(".xnote"), day = new Date().toISOString().slice(0, 10);
+  if (!x) return;
+  const say = t => { note.textContent = t; };
+  if (b.dataset.act === "csv") {
+    saveFile(`nearmisslens-${x.kind}-${day}.csv`, "﻿" + csvRows(x.kind, x.r).map(r => r.map(csvCell).join(",")).join("\r\n") + "\r\n", "text/csv;charset=utf-8");
+    say("CSV downloaded.");
+  } else if (b.dataset.act === "json") {
+    saveFile(`nearmisslens-${x.kind}-${day}.json`, JSON.stringify(shareFile(x.kind, x.r), null, 1), "application/json");
+    say("File downloaded. Open it later from the start page.");
+  } else if (b.dataset.act === "pdf") {
+    const shut = [...box.querySelectorAll("details:not([open])")];
+    shut.forEach(d => { d.open = true; });  // the memo and the case against it print open
+    box.classList.add("print-this"); document.body.classList.add("print-one");
+    const back = () => { box.classList.remove("print-this"); document.body.classList.remove("print-one"); shut.forEach(d => { d.open = false; }); removeEventListener("afterprint", back); };
+    addEventListener("afterprint", back);
+    say("In the print window, choose “Save as PDF”.");
+    window.print();
+  } else if (b.dataset.act === "link") {
+    say("Making the link…");
+    let url;
+    try { url = `${location.origin}${location.pathname}#shared=${await packResult(shareFile(x.kind, x.r))}`; }
+    catch (err) { say("This browser could not make a link. Use “Download file” instead."); return; }
+    const long = url.length > 8000 ? " It is a long link: if a chat app cuts it, send the downloaded file instead." : "";
+    try { await navigator.clipboard.writeText(url); say("Link copied. Anyone with it sees this result as it is now." + long); }
+    catch (err) {
+      note.innerHTML = `Copy this link: <input readonly class="xlink" value="${esc(url)}" aria-label="Link to this result">`;
+      note.querySelector("input").select();
+    }
+  }
+});
+
+async function showShared(packed, fromFile) {
+  // a result opened from a link or a saved file; it is read-only and says how old it is
+  setView("shared");
+  let o;
+  try { o = fromFile ? checkPayload(JSON.parse(packed, tame)) : await unpackResult(packed); }
+  catch (e) { $("out").innerHTML = `<div class="empty"><h2>This result could not be opened.</h2><p>${esc(e.message)}</p><p><a href="#">Back to the start</a></p></div>`; return; }
+  const saved = o.saved && !isNaN(Date.parse(o.saved)) ? new Date(o.saved).toLocaleDateString("en-GB", {day: "numeric", month: "long", year: "numeric"}) : "an unknown date";
+  const html = o.kind === "review" ? reviewResult(o.r) : o.kind === "check" ? checkResult(o.r) : programResult(o.r);
+  $("out").innerHTML = `<p class="where">${esc(KINDS[o.kind])} · shared copy</p>` +
+    `<p class="verdict warn"><b>A saved copy, made on ${esc(saved)}.</b> The records and the code may have changed since: run it again for a current answer. ` +
+    `Nothing here was checked again when you opened it.</p>${html}<p><a href="#">Back to the start</a></p>`;
+  window.scrollTo({top: 0});
+}
+
+function openFile(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  if (f.size > SHARE_MAX) { openNote("That file is too large to be a saved result."); return; }
+  f.text().then(t => showShared(t, true));
+}
+const openNote = t => { const n = $("openfilenote"); if (n) n.textContent = t; };
+
 const VERDICT_CLASS = {proceed: "ok", proceed_after_site_check: "warn", compare_alternative: "warn", outside_evidence: "warn", mixed: "warn", reconsider: "bad"};
 
-function reviewResult(r) {
+function reviewBody(r) {
   // a decision memo: the verdict code set, why, the findings with receipts, the red team's checked objections and the answers
   if (r.status !== "published") return `<p class="legend"><b>${esc(r.status)}</b>: ${esc(r.reason || "")}</p>`;
   const a = r.appraisal || {}, m = r.memo || {}, ans = {};
@@ -422,7 +667,8 @@ function reviewResult(r) {
   }
   const chart = opts.length ? `<div class="chart"><h4>Injury crashes each option is expected to avoid a year</h4>` +
     `<p class="legend">The light rail is the crashes the fix targets here; the bar is the share the study behind it expects to avoid.</p>${hbars(opts, "injury crashes avoided a year")}</div>` : "";
-  return verdictCard(r.verdict, "") + chart +
+  const first = a.proposed || (parts[0] || {}).proposed || {};
+  return verdictCard(r.verdict, "", limitsNote({perYear: first.target_crashes_per_year, asof: r.asof})) + chart +
     `<div class="why3"><h4>Why</h4><ul>${(a.reasons || []).slice(0, 3).map(x => `<li>${esc(x)}</li>`).join("")}</ul></div>` +
     `<p class="chips"><span class="chip">Verdict set by code, not the model</span>` +
     (objs.length ? `<span class="chip">${objs.length} objection${objs.length > 1 ? "s" : ""} checked and answered</span>` : "") +
@@ -526,23 +772,8 @@ async function showReview() {
   $("findone").onclick = () => findProjects($("reviewcity").value, $("findone"), $("findoneout"), 1, $("reviewin"));
   $("reviewform").onsubmit = async ev => {
     ev.preventDefault();
-    $("reviewout").innerHTML = working("review", 0);
-    let job;
-    try {
-      job = (await getJSON(`${LIVE}review`, {method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({proposal: $("reviewin").value, city: $("reviewcity").value})})).job;
-    } catch (e) { $("reviewout").innerHTML = `<p class="legend">${esc(e.message)}</p>`; return; }
-    for (;;) {
-      await new Promise(ok => setTimeout(ok, 4000));
-      let rec;
-      try { rec = await getJSON(`${LIVE}review/${encodeURIComponent(job)}`); }
-      catch (e) { $("reviewout").innerHTML = `<p class="legend">${esc(e.message)}</p>`; return; }
-      if (rec.status === "running") { $("reviewout").innerHTML = working("review", rec.seconds); continue; }
-      if (rec.status === "failed") { $("reviewout").innerHTML = `<p class="legend">${esc(rec.error)}</p>`; return; }
-      $("reviewout").innerHTML = reviewResult(rec.result);
-      finished();
-      return;
-    }
+    runJob({path: "review", body: {proposal: $("reviewin").value, city: $("reviewcity").value}, box: $("reviewout"), view: "review",
+      done: r => { $("reviewout").innerHTML = reviewResult(r); finished(); }});
   };
 }
 
@@ -550,11 +781,11 @@ const PROGRAM_GROUPS = [["build", "Build: the evidence supports these here"], ["
   ["compare", "Compare first: another proven fix avoids at least twice as many crashes"], ["parts", "Decide part by part"],
   ["study", "Not covered by the evidence: a before-and-after study, not a promise"], ["reconsider", "Reconsider"]];
 
-function programResult(p) {
+function programBody(p) {
   // a program review: every proposal reviewed against its own corner, then grouped and ranked by code
   const t = p.totals || {}, money = v => v ? `$${Number(v).toLocaleString("en-US", {maximumFractionDigits: 0})}` : "not given";
   const plan = p.budget_plan;
-  return `<p class="legend">${t.proposals} proposals, ${t.reviewed} reviewed. Code ranks them; no model compares one corner with another.` +
+  return limitsNote({}) + `<p class="legend">${t.proposals} proposals, ${t.reviewed} reviewed. Code ranks them; no model compares one corner with another.` +
     (t.avoided_per_year_if_supported_built ? ` If every supported project is built, the reviews expect about <b>${t.avoided_per_year_if_supported_built}</b> injury crashes avoided a year.` : "") +
     (t.reconsider_cost_usd ? ` Projects to reconsider carry ${money(t.reconsider_cost_usd)} of stated cost.` : "") + `</p>` +
     (plan ? (plan.chosen.length
@@ -642,21 +873,7 @@ function programForm(cities) {
 
 async function findJob(body, box, done) {
   // a web search job: Muse Spark finds pages, code checks each; the panel shows progress, then done(result)
-  box.innerHTML = working("find", 0, null);
-  let job;
-  try {
-    job = (await getJSON(`${LIVE}find`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).job;
-  } catch (e) { box.innerHTML = `<p class="legend">${esc(e.message)}</p>`; return; }
-  for (;;) {
-    await new Promise(ok => setTimeout(ok, 4000));
-    let rec;
-    try { rec = await getJSON(`${LIVE}find/${encodeURIComponent(job)}`); }
-    catch (e) { box.innerHTML = `<p class="legend">${esc(e.message)}</p>`; return; }
-    if (rec.status === "running") { box.innerHTML = working("find", rec.seconds, null); continue; }
-    if (rec.status === "failed") { box.innerHTML = `<p class="legend">${esc(rec.error)}</p>`; return; }
-    done(rec.result);
-    return;
-  }
+  await runJob({path: "find", body, box, view: "find", step: null, done});
 }
 
 function foundPages(r) {
@@ -714,24 +931,9 @@ function wireProgram() {
   $("findprojects").onclick = () => findProjects($("programcity").value, $("findprojects"), $("findout"), LIMITS.program_items || 4, $("programin"));
   $("programform").onsubmit = async ev => {
     ev.preventDefault();
-    $("programout").innerHTML = working("program", 0);
     const budget = Number($("programbudget").value) || null;
-    let job;
-    try {
-      job = (await getJSON(`${LIVE}portfolio`, {method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({proposals: $("programin").value, city: $("programcity").value, budget_total: budget})})).job;
-    } catch (e) { $("programout").innerHTML = `<p class="legend">${esc(e.message)}</p>`; return; }
-    for (;;) {
-      await new Promise(ok => setTimeout(ok, 5000));
-      let rec;
-      try { rec = await getJSON(`${LIVE}portfolio/${encodeURIComponent(job)}`); }
-      catch (e) { $("programout").innerHTML = `<p class="legend">${esc(e.message)}</p>`; return; }
-      if (rec.status === "running") { $("programout").innerHTML = working("program", rec.seconds); continue; }
-      if (rec.status === "failed") { $("programout").innerHTML = `<p class="legend">${esc(rec.error)}</p>`; return; }
-      $("programout").innerHTML = programResult(rec.result);
-      finished();
-      return;
-    }
+    runJob({path: "portfolio", body: {proposals: $("programin").value, city: $("programcity").value, budget_total: budget}, box: $("programout"),
+      view: "program", interval: 5000, done: r => { $("programout").innerHTML = programResult(r); finished(); }});
   };
 }
 
@@ -782,33 +984,17 @@ async function showCheck() {
     const report = $("checkreport").checked;
     const body = {input: $("checkin").value, city: $("checkcity").value, kind: report ? "report" : null,
                   address: report ? $("checkaddr").value : null, photo: report ? $("checkphoto").value : null};
-    $("checkout").innerHTML = working("check", 0);
-    let job;
-    try {
-      job = (await getJSON(`${LIVE}check`, {method: "POST", headers: {"Content-Type": "application/json"},
-                                           body: JSON.stringify(body)})).job;
-    } catch (e) { $("checkout").innerHTML = `<p class="legend">${esc(e.message)}</p>`; return; }
-    for (;;) {
-      await new Promise(r => setTimeout(r, 4000));
-      let rec;
-      try { rec = await getJSON(`${LIVE}check/${encodeURIComponent(job)}`); }
-      catch (e) { $("checkout").innerHTML = `<p class="legend">${esc(e.message)}</p>`; return; }
-      if (rec.status === "running") { $("checkout").innerHTML = working("check", rec.seconds); continue; }
-      if (rec.status === "failed") { $("checkout").innerHTML = `<p class="legend">${esc(rec.error)}</p>`; return; }
-      $("checkout").innerHTML = checkResult(rec.result);
-      finished();
-      return;
-    }
+    runJob({path: "check", body, box: $("checkout"), view: "check", done: r => { $("checkout").innerHTML = checkResult(r); finished(); }});
   };
 }
 
-function checkResult(r) {
+function checkBody(r) {
   if (r.status === "unsupported_city" || r.status === "error") return `<p class="legend">${esc(r.reason)}</p>`;
   const head = r.status === "published"
     ? `<div class="vcard go"><div class="vsign go" aria-hidden="true"><span>✓</span></div><div class="vtext"><p class="vlabel">Checked: ${esc(r.corner || "")}</p>` +
-      `<p>${esc(r.summary)}</p><p class="vnext"><b>Read:</b> each claim below says whether the record agrees, differs, or cannot test it.</p></div></div>`
+      `<p>${esc(r.summary)}</p><p class="vnext"><b>Read:</b> each claim below says whether the record agrees, differs, or cannot test it.</p>${limitsNote({asof: r.asof})}</div></div>`
     : `<div class="vcard warn"><div class="vsign warn" aria-hidden="true"><span>?</span></div><div class="vtext"><p class="vlabel">Not published</p>` +
-      `<p>${esc(r.reason)}</p><p class="vnext"><b>Why:</b> a case is shown only when every number and quote checks out; nothing here is a finding.</p></div></div>`;
+      `<p>${esc(r.reason)}</p><p class="vnext"><b>Why:</b> a case is shown only when every number and quote checks out; nothing here is a finding.</p>${limitsNote({asof: r.asof})}</div></div>`;
   const kinds = {holds: 0, differs: 0, untested: 0};
   for (const c of r.claims || []) kinds[/consistent|matches|holds/i.test(c.verdict) ? "holds" : /differ|contradict/i.test(c.verdict) ? "differs" : "untested"] += 1;
   const tally = (r.claims || []).length ? `<div class="tiles tally">` +
@@ -852,7 +1038,7 @@ async function showDesk() {
   history.replaceState(null, "", `#${CITY}/desk`);
   busy("Opening the desk's saved runs…");
   let d;
-  try { d = await getJSON("data/desk.json"); } catch (err) { failed(err, "the desk"); return; }
+  try { d = await getJSON("data/desk.json"); } catch (err) { failed(err, "the desk", showDesk); return; }
   const badge = s => s === "verified" ? '<span class="status go">quote found in the page</span>' :
     s === "unreadable" ? '<span class="status">page could not be read here: quote unverified</span>' : "";
   // a claim verdict as the current check gives it on the same record: a verdict a later fix changed is shown changed
@@ -895,7 +1081,7 @@ async function showPlan() {
   history.replaceState(null, "", `#${CITY}/plan`);
   busy("Opening the city's action plan…");
   let p;
-  try { p = await getJSON(`data/${encodeURIComponent(CITY)}/plan.json`); } catch (err) { failed(err, "the plan"); return; }
+  try { p = await getJSON(`data/${encodeURIComponent(CITY)}/plan.json`); } catch (err) { failed(err, "the plan", showPlan); return; }
   const s = p.summary, r = p.regression_to_mean || {}, q = p.requests;
   const n = v => Number(v).toLocaleString("en-US");
   const tiers = Object.entries(s.supported_by_tier || {}).map(([k, v]) => `${v} ${esc(TIER[k] || k)}`).join(", ");
@@ -971,11 +1157,11 @@ $("search").onsubmit = async e => {
   }
   busy(`Reading the public record for ${esc(q)}…`);
   try {
-    let r = await getJSON(`${LIVE}engineer`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({address: q, city: CITY})});
+    let r = await getJSON(`${LIVE}engineer`, {timeout: LIVE_MS, method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({address: q, city: CITY})});
     while (r.job) {  // a corner never fetched before: the server keeps working and the page asks again
       const job = r.job;
       await new Promise(ok => setTimeout(ok, 3000));
-      const rec = await getJSON(`${LIVE}engineer/${encodeURIComponent(job)}`);
+      const rec = await getJSON(`${LIVE}engineer/${encodeURIComponent(job)}`, {timeout: LIVE_MS});
       if (rec.status === "failed") throw new Error(rec.error);
       if (rec.status === "running") {
         busy(`Reading the public record for ${esc(q)}… ${Math.round(rec.seconds)} s (a corner nobody asked about before can take a few minutes; public map servers set the pace)`);
@@ -984,7 +1170,7 @@ $("search").onsubmit = async e => {
     }
     show(r, null);
   }
-  catch (err) { failed(err, q); }
+  catch (err) { failed(err, q, () => $("search").requestSubmit()); }
 };
 
 function wireTags() {
@@ -1022,7 +1208,13 @@ function agentHTML(a) {
 }
 
 function busy(text) { $("out").innerHTML = `<p class="busy">${text}</p>`; }
-function failed(err, q) {
+function failed(err, q, retry) {
+  if (err.transient) {  // the server, not the question, is the problem: say so and offer another try
+    $("out").innerHTML = `<div class="empty"><h2>The server did not answer.</h2><p>${esc(err.message)}</p>` +
+      (retry ? `<p><button type="button" id="failretry">Try again</button></p>` : `<p>Reload the page to try again.</p>`) + `</div>`;
+    if (retry) $("failretry").onclick = retry;
+    return;
+  }
   $("out").innerHTML = `<div class="empty"><h2>No case for that corner yet.</h2><p>${esc(err.message)}</p>` +
     `<p>Try the two cross streets joined by "&", with the city (and the borough, where there is one), or pick a corner from the list.</p></div>`;
 }
@@ -1032,7 +1224,7 @@ async function openCorner(c) {
   for (const b of $("corners").querySelectorAll("button")) b.setAttribute("aria-current", b.dataset.slug === c.slug);
   history.replaceState(null, "", `#${CITY}/${c.slug}`);
   busy(`Opening the case for ${esc(c.name)}…`);
-  try { show(await getJSON(`data/${encodeURIComponent(CITY)}/j/${encodeURIComponent(c.slug)}.json`), c); } catch (err) { failed(err, c.name); }
+  try { show(await getJSON(`data/${encodeURIComponent(CITY)}/j/${encodeURIComponent(c.slug)}.json`), c); } catch (err) { failed(err, c.name, () => openCorner(c)); }
 }
 
 function show(r, corner) {
@@ -1112,7 +1304,7 @@ function show(r, corner) {
   $("out").innerHTML = `
     <p class="where">${corner ? `Corner ${corner.rank} of ${INDEX.corners.length} by injury crashes` : "Searched corner"}</p>
     <h2 class="corner">${esc(j.name.split(",")[0])}</h2>
-    <p class="lede">${esc(lede)}</p>
+    <p class="lede">${esc(lede)}</p>${limitsNote({asof: INDEX.asof})}
     <p class="meta">Built in ${r.seconds < 1 ? "under a second" : `${Math.round(r.seconds)} s`} from records as of ${date(r.asof)}. ${r.claim_errors.length ? `${r.claim_errors.length} claims refused by the checker.` : "Every claim passed the number checker."}</p>
     ${cornerGlance(cr, fx, killed, owners)}
     ${media}
@@ -1159,7 +1351,7 @@ function show(r, corner) {
     const q = $("askq").value.trim(); if (!q) return;
     $("askout").innerHTML = `<p class="legend">Reading the receipts…</p>`;
     try {
-      const res = await getJSON(`${LIVE}ask`, {method: "POST", headers: {"Content-Type": "application/json"},
+      const res = await getJSON(`${LIVE}ask`, {timeout: LIVE_MS, method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({city: CITY, slug: corner ? corner.slug : "", question: q})});
       $("askout").innerHTML = askHTML(res); wireTags();
     } catch (err) { $("askout").innerHTML = `<p>${esc(err.message)}</p>`; }
@@ -1172,7 +1364,7 @@ function show(r, corner) {
   if ($("draft")) $("draft").onclick = async () => {
     $("draft").disabled = true; $("draftout").innerHTML = `<p class="legend">Drafting and checking…</p>`;
     try {
-      const res = await getJSON(`${LIVE}letter`, {method: "POST", headers: {"Content-Type": "application/json"},
+      const res = await getJSON(`${LIVE}letter`, {timeout: LIVE_MS, method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({name: j.name, lat: j.lat, lon: j.lon, city: CITY})});
       $("draftout").innerHTML = res.letter ? `<textarea aria-label="Request letter">${esc(res.letter)}</textarea>` +
         `<p class="legend">${res.rejected_drafts ? `${res.rejected_drafts} draft(s) refused by the checker and fixed. ` : ""}Review it and send it yourself.</p>`
