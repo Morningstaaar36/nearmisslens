@@ -62,6 +62,27 @@ for (const ev of ["click", "auxclick", "mouseover", "focusin"]) {
   document.addEventListener(ev, e => { const a = e.target.closest && e.target.closest("a.report"); if (a) a.href = reportUrl(); });
 }
 
+function wireTips() {
+  // a short description of each task appears when the pointer or keyboard focus reaches its tab (a fixed box: the bar scrolls sideways and would clip it)
+  const tip = $("tip");
+  if (!tip) return;
+  const hide = () => { tip.hidden = true; };
+  const show = a => {
+    tip.textContent = a.dataset.tip; tip.hidden = false;
+    const r = a.getBoundingClientRect(), w = tip.offsetWidth;
+    tip.style.top = `${Math.round(r.bottom + 8)}px`;
+    tip.style.left = `${Math.round(Math.max(8, Math.min(r.left, innerWidth - w - 8)))}px`;
+  };
+  for (const a of document.querySelectorAll("nav.tasks a[data-tip]")) {
+    a.setAttribute("aria-describedby", "tip");
+    a.addEventListener("mouseenter", () => show(a)); a.addEventListener("focus", () => show(a));
+    a.addEventListener("mouseleave", hide); a.addEventListener("blur", hide);
+  }
+  document.addEventListener("keydown", e => { if (e.key === "Escape") hide(); });
+  document.querySelector("nav.tasks").addEventListener("scroll", hide);
+}
+wireTips();
+
 async function boot() {
   let top;
   try { top = await getJSON("data/index.json"); } catch (e) {

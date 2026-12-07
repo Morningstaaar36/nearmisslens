@@ -28,7 +28,9 @@ def page(mode: str, live: str = "") -> str:
     if live and not live.startswith("https://"):
         raise ValueError("the live endpoint must be an https:// URL")
     from .app import repo_url
-    return (WEB / "copilot.html").read_text().replace("__MODE__", mode).replace("__LIVE__", live) \
+    import hashlib
+    ver = hashlib.sha1(b"".join((WEB / n).read_bytes() for n in ("copilot.js", "copilot.css"))).hexdigest()[:8]  # a changed file is fetched again
+    return (WEB / "copilot.html").read_text().replace("__V__", ver).replace("__MODE__", mode).replace("__LIVE__", live) \
         .replace("__REPO__", repo_url())
 
 

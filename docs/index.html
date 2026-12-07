@@ -20,17 +20,17 @@
 <link href="https://fonts.googleapis.com/css2?family=Overpass:wght@600;800&family=Public+Sans:ital,wght@0,400;0,600;0,700;1,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<link rel="stylesheet" href="copilot.css">
+<link rel="stylesheet" href="copilot.css?v=f62f7234">
 </head><body class="view-start">
 <a class="skip" href="#out">Skip to content</a>
 <header class="topbar">
   <a class="logo" href="#" aria-label="NearMissLens, start">NearMissLens</a>
   <nav class="tasks" aria-label="What you can do">
-    <a href="#review" data-view="review">Review a project<span class="nd">One fix at one corner: fund it or not?</span></a>
-    <a href="#program" data-view="program">Review a list<span class="nd">Many proposals, ranked within a budget</span></a>
-    <a href="#check" data-view="check">Check a claim<span class="nd">Is a news story or statement true?</span></a>
-    <a href="#corners" data-view="corners">Look up a corner<span class="nd">Its crashes and which fixes fit</span></a>
-    <a href="#desk" data-view="desk">Saved results<span class="nd">Real runs, step by step</span></a>
+    <a href="#review" data-view="review" data-tip="One fix at one corner: fund it or not?">Review a project</a>
+    <a href="#program" data-view="program" data-tip="Many proposals, ranked within a budget">Review a list</a>
+    <a href="#check" data-view="check" data-tip="Is a news story or statement true?">Check a claim</a>
+    <a href="#corners" data-view="corners" data-tip="Its crashes and which fixes fit">Look up a corner</a>
+    <a href="#desk" data-view="desk" data-tip="Real runs, step by step">Saved results</a>
   </nav>
   <p class="svc" id="svc" role="status" aria-live="polite"></p>
 </header>
@@ -64,5 +64,6 @@
   No account, cookies or analytics · <a href="https://github.com/Morningstaaar36/nearmisslens/blob/main/PRIVACY.md">Privacy</a> ·
   <a id="repolink" href="https://github.com/Morningstaaar36/nearmisslens">Source and every test</a></p>
 </footer>
-<script src="copilot.js"></script>
+<div class="tip" id="tip" role="tooltip" hidden></div>
+<script src="copilot.js?v=f62f7234"></script>
 </body></html>
