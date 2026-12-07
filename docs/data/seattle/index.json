@@ -578,5 +578,6 @@
 "claim_errors": 0,
 "letter": false
 }
-]
+],
+"crash_source": "SDOT Collisions All Years (arcgis 5b98ff2b96b34af5b1e774cd9ec1f202)"
 }

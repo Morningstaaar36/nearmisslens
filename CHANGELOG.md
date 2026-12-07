@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+**First-visit and trust fixes to the page**
+- The start page shows what the tool does and an example verdict at once (and a notice when JavaScript is off), not "Loading…".
+- A data bar under the task bar names the city, the crash dataset, the date range and when the records run to.
+- Each task tab has a one-line description; the start page says where to begin.
+- A plain-language "How we know it works" page (`#method`) is linked from the footer, the data bar and the start page.
+- "Report a wrong verdict" (footer, every verdict card, method page) opens a prefilled issue on the project's tracker.
+- Page title, description, canonical link, Open Graph and Twitter tags, and a preview image (`docs/img/social.png`).
+
 ## 1.0.1 (November 4, 2026)
 
 Fixes from a fresh-clone walkthrough and a hardcoding and failure-path audit.

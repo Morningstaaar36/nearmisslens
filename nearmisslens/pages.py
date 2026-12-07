@@ -142,6 +142,7 @@ def build(city: str | None = None, live: str = "", docs: Path = DOCS, media_top:
     c = opendata.city(city) or {}
     (data / "index.json").write_text(json.dumps({"city": city, "city_name": c.get("name", city), "bbox": c.get("bbox"),
                                                  "asof": asof().isoformat(),
+                                                 "crash_source": (opendata.adapters_of(city, "crash") or [{}])[0].get("source"),
                                                  "summary": {**screen.get("summary", {}),
                                                              "plan_gap": sum(bool(r.get("plan_gap")) for r in index)},
                                                  "screen": "priority list" if citywide.junction_adapters(city) else "crash clusters",

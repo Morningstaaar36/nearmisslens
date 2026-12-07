@@ -34,10 +34,38 @@ function route() {
   return {city: q.get("city") || a, corner: q.get("c") || b};
 }
 
+function bootFailed(msg) {
+  // say so where a first-time visitor is looking, not only in the hidden side rail
+  $("citynote").textContent = msg;
+  if ($("loadnote")) { $("loadnote").className = "verdict bad"; $("loadnote").textContent = `${msg} Reload the page to try again.`; }
+  if ($("scope")) $("scope").innerHTML = `<span>Data: not loaded.</span>`;
+}
+
+function showScope() {
+  // which city, which dataset, what dates and how fresh: what a reader needs to weigh any verdict on the page
+  const s = INDEX.summary || {}, since = s.since, asOf = INDEX.asof;
+  const src = INDEX.crash_source ? `<span><b>Dataset</b> ${esc(INDEX.crash_source)}</span>` : "";
+  const n = s.injury_crashes_distinct ? ` · ${Number(s.injury_crashes_distinct).toLocaleString("en-US")} injury crashes near ${INDEX.corners.length} corners` : "";
+  $("scope").innerHTML = `<span><b>City</b> ${esc(INDEX.city_name)}</span>` + src +
+    `<span><b>Crashes</b> ${since ? `${date(since)} to ${date(asOf)}` : `last ${INDEX.years} years to ${date(asOf)}`}${n}</span>` +
+    `<span><b>Records as of</b> ${date(asOf)}; police data lags the news by days to weeks</span>` +
+    `<a href="#method">What this means</a>`;
+}
+
+function reportUrl() {
+  // a prefilled issue on the project's tracker: the page the reader was on is the fastest way to find the error
+  if (!REPO) return "#";
+  const body = `**Page:** ${location.href}\n**City / corner / proposal:** \n**Verdict the tool gave:** \n\n**What is wrong, and how you know** (a link or record helps):\n\n\n_Do not include personal details._`;
+  return `${REPO}/issues/new?title=${encodeURIComponent("Wrong verdict: ")}&body=${encodeURIComponent(body)}`;
+}
+for (const ev of ["click", "auxclick", "mouseover", "focusin"]) {
+  document.addEventListener(ev, e => { const a = e.target.closest && e.target.closest("a.report"); if (a) a.href = reportUrl(); });
+}
+
 async function boot() {
   let top;
   try { top = await getJSON("data/index.json"); } catch (e) {
-    $("citynote").textContent = `The city list did not load (${e.message}).`; return;
+    bootFailed(`The city list did not load (${e.message}).`); return;
   }
   const r = route(), ids = (top.cities || []).map(c => c.id);
   for (const c of top.cities || []) CITY_NAMES[c.id] = c.name;
@@ -48,7 +76,7 @@ async function boot() {
     $("city").onchange = e => { location.hash = `${e.target.value}/corners`; location.reload(); };
   }
   try { INDEX = await getJSON(`data/${encodeURIComponent(CITY)}/index.json`); } catch (e) {
-    $("citynote").textContent = `The corner list did not load (${e.message}).`; return;
+    bootFailed(`The corner list did not load (${e.message}).`); return;
   }
   const s = INDEX.summary || {};
   const kind = INDEX.screen === "crash clusters" ? "corners with the most injury crashes (found from the crash records)" : "priority corners";
@@ -75,6 +103,7 @@ async function boot() {
       .on("click", () => openCorner(c)).addTo(layer);
   }
   listCorners(INDEX.corners);
+  showScope();
   serviceStatus();
   dispatch(r);
   window.addEventListener("hashchange", () => {
@@ -85,7 +114,7 @@ async function boot() {
 }
 
 const VIEWS = {review: () => showReview(), program: () => showProgram(), check: () => showCheck(), desk: () => showDesk(),
-  plan: () => showPlan(), corners: () => showCorners()};
+  plan: () => showPlan(), corners: () => showCorners(), method: () => showMethod()};
 
 function dispatch(r) {
   // one task per screen: the start screen, a task, or a corner's case
@@ -119,12 +148,13 @@ function showStart() {
     flowChart([["you", "Describe a fix and where"], ["model", "Muse Spark reads the corner's crash record"],
                ["code", "Sets the verdict"], ["model", "Muse Spark Open argues against it"],
                ["code", "Keeps only objections that check out"], ["you", "Get a memo with its sources"]]) +
-    `<h3 class="ask">What do you want to do?</h3><ul class="cards">` +
+    `<h3 class="ask">What do you want to do?</h3><p class="legend">Not sure? Start with <b>Review a project</b>: it takes one fix and one corner, such as a leading pedestrian interval at a named intersection.</p><ul class="cards">` +
     card("#review", "Review a project", "One fix, one corner: fund it or not?", "review", true) +
     card("#program", "Review a list", "Rank many projects within a budget.", "program") +
     card("#check", "Check a claim", "Is what was said about a corner true?", "check") +
     card("#corners", "Look up a corner", `The worst corners in ${esc(INDEX.city_name)}, and who must act.`, "corner") +
-    `</ul><div id="sample"></div></section>`;
+    `</ul><div id="sample"></div>` +
+    `<p class="legend">How do we know it works? <a href="#method">Read how verdicts are checked, in plain language</a>.</p></section>`;
   sampleResult();
   coveredCities();
   loadDurations().then(fillDurations);
@@ -185,6 +215,31 @@ async function sampleResult() {
     `<p><a href="#review">Review a project of your own</a></p>`;
 }
 
+function showMethod() {
+  // the proof that the tool works, in plain language, inside the product (the full record stays in the repository)
+  setView("method");
+  const R = REPO ? (p, t) => `<a href="${esc(REPO)}/blob/main/${p}" rel="noopener" target="_blank">${t}</a>` : (p, t) => t;
+  $("out").innerHTML = `<section class="method"><p class="where">Methodology</p><h2 class="corner">How a verdict is made, and how we know it works</h2>` +
+    `<p class="lede">NearMissLens is a screening aid. It tells you whether a city's own crash record supports a proposed fix at one intersection. It does not design anything, and a qualified engineer must review every estimate.</p>` +
+    `<h3>Who does what</h3><ul>` +
+    `<li><b>Meta's models do the research.</b> Muse Spark 1.3 searches the web, reads pages and pulls the corner's crash record. Muse Spark Open then argues against the verdict.</li>` +
+    `<li><b>Code sets the verdict.</b> A model never decides it. The verdict follows fixed rules: are the crashes the kind this fix prevents, is the fix already installed, did the city's own past use of it work, and would another fix avoid more.</li>` +
+    `<li><b>Code checks the model's work.</b> Every number must match a saved record. Every quote must be found word for word on the page it cites. An objection from the second model is kept only if the fact it names checks out.</li></ul>` +
+    `<h3>What we tested, and what happened</h3><ul>` +
+    `<li>On 36 fresh real cases, 33 were published and all 72 of their quotes were found on the pages they cite. A case cost between 6 and 13 cents of model calls.</li>` +
+    `<li>Muse Spark alone, with the same web search, cited 73 quotes from pages we could read; 26 were not on those pages. That is what the checks catch.</li>` +
+    `<li>Each test was written down, with the rule it had to meet, before it ran. Some did not meet their rule, and we report those too: our count of a corner's own crashes agreed with an independent count at 7 of 10 fresh corners (8 were needed), and a patch to the red team fell short of the cut we registered.</li></ul>` +
+    `<h3>What it cannot promise</h3><ul>` +
+    `<li>The checks catch wrong numbers and misquotes. They do not prove a conclusion is the right one. An independent AI audit of 12 published cases found an error in 7; the causes were fixed, but no person has audited the cases yet.</li>` +
+    `<li>The crash record lags the news by days to weeks, so a very recent crash may be missing. Where a city places crashes by a point only, which crashes belong to a corner depends on rules the data does not settle.</li>` +
+    `<li>It covers US cities that publish geocoded crash records. Estimates use a simple one-fix-at-a-time method.</li></ul>` +
+    `<h3>Read more or check it yourself</h3><ul>` +
+    `<li>${R("EVIDENCE.md", "The evidence in full")}: every registered run, what failed, what we changed.</li>` +
+    `<li>${R("docs/METHOD.md", "The gates note")}: how each kind of claim is checked.</li>` +
+    `<li>${R("TESTING.md", "Test it yourself")} on a case nobody chose for it.</li></ul>` +
+    `<p>Found a verdict that looks wrong? <a class="report" href="#" rel="noopener" target="_blank">Report a wrong verdict</a>. In a beta, this is the fastest way to find errors.</p></section>`;
+}
+
 async function showCorners() {
   // look up a corner: the map and the list beside the city's plan (or a prompt to pick one)
   setView("corners");
@@ -242,7 +297,8 @@ function verdictCard(v, extra) {
   if (!i) return "";
   return `<div class="vcard ${i.shape}"><div class="vsign ${i.shape}" aria-hidden="true"><span>${i.glyph}</span></div>` +
     `<div class="vtext"><p class="vlabel">${esc(i.label)}</p><p>${esc(i.meaning)}</p>` +
-    `<p class="vnext"><b>Next:</b> ${esc(i.next)}</p>${extra || ""}</div></div>`;
+    `<p class="vnext"><b>Next:</b> ${esc(i.next)}</p>${extra || ""}` +
+    `<p class="legend">Looks wrong? <a class="report" href="#" rel="noopener" target="_blank">Report a wrong verdict</a></p></div></div>`;
 }
 
 let DURATIONS = null, LIMITS = {};
