@@ -224,7 +224,14 @@ const refreshStatus = () => { serverInfo(true); serviceStatus(); };
 async function serviceStatus() {
   // the task bar says whether live work is possible right now, and the footer says how old the records are
   if (LIVE !== null && $("svc")) { $("svc").className = "svc"; $("svc").innerHTML = `<i></i>Connecting to the live server…`; }
+  // a free host sleeps when idle and takes about a minute to wake: say so while the first answer is slow
+  const waking = setTimeout(() => { if ($("svc") && /Connecting/.test($("svc").textContent)) $("svc").innerHTML = `<i></i>Waking the live server (it sleeps when idle; this can take about a minute)…`; }, 6000);
   const d = await serverInfo(), el = $("svc"), svc = (d || {}).service || {};
+  clearTimeout(waking);
+  if ($("freenote")) {  // a server on a free model says which model answers, and that the provider may keep what is typed
+    $("freenote").hidden = !svc.free_training_note;
+    $("freenote").innerHTML = svc.free_training_note ? `<span><b>Free model:</b> ${esc(svc.model || "")}. ${esc(svc.free_training_note)}</span>` : "";
+  }
   if (REPO && $("repolink")) $("repolink").href = REPO;
   const asof = svc.records_as_of || (INDEX || {}).asof;
   if (asof && $("footdate")) $("footdate").textContent = `Records as of ${date(asof)}.`;
@@ -239,7 +246,17 @@ async function serviceStatus() {
     el.innerHTML = `<i></i>Today's model budget is used: new reviews start again${resets ? ` at ${esc(resets)} your time` : " tomorrow"}; saved results and corner look-ups still open`;
     return;
   }
+  if (svc.model_calls != null && Number(svc.model_calls_left) < Number(svc.review_calls || 1)) {
+    // a free tier counts model calls, not dollars: with fewer left than a review needs, new reviews wait for tomorrow
+    el.className = "svc down";
+    el.innerHTML = `<i></i>Today's free reviews are used up: try the saved cases; new reviews start again${resets ? ` at ${esc(resets)} your time` : " tomorrow"}`;
+    return;
+  }
   el.className = "svc up";
+  if (svc.model_calls != null) {
+    el.innerHTML = `<i></i>Live on a free model: ${Number(svc.model_calls_left)} of today's ${Number(svc.model_calls)} model calls left (a review uses about ${Number(svc.review_calls)})` + (resets ? ` · resets ${esc(resets)}` : "");
+    return;
+  }
   el.innerHTML = `<i></i>Live` + (svc.budget_usd != null ? `: $${Number(svc.budget_left_usd).toFixed(2)} of today's $${Number(svc.budget_usd).toFixed(2)} model budget left` +
     (resets ? ` · resets ${esc(resets)}` : "") : "");
 }

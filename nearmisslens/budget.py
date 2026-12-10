@@ -3,7 +3,8 @@
 Model calls reserve their worst-case cost before they run and settle the real cost after; deterministic requests
 count against a request cap. On Modal the counters live in a modal.Dict (NML_BUDGET_DICT names it), so a second
 container cannot double the cap; locally they live in a JSON file under the runs directory. Counters reset each UTC
-day. The caps are global; the per-visitor limit (VisitorLimit) tells visitors apart by a salted hash held in memory for
+day. With a free model (NML_PROVIDER=openai-compat) a third cap counts model calls, since a free tier's daily allowance
+is counted in requests, not dollars. The caps are global; the per-visitor limit (VisitorLimit) tells visitors apart by a salted hash held in memory for
 one hour and never written, so no IP address is stored."""
 from __future__ import annotations
 
@@ -22,9 +23,13 @@ _LOCK = threading.Lock()
 
 
 class DailyBudget:
-    def __init__(self, usd: float | None = None, requests: int | None = None, path: Path | None = None, store=None):
+    def __init__(self, usd: float | None = None, requests: int | None = None, path: Path | None = None, store=None,
+                 calls: int | None = None):
         self.usd = float(os.environ.get("NML_DAILY_USD", "1.0")) if usd is None else usd
         self.requests = int(os.environ.get("NML_DAILY_REQUESTS", "300")) if requests is None else requests
+        # model calls a day (NML_DAILY_MODEL_CALLS; 0: no cap): a free tier bills nothing, so its daily allowance of
+        # requests, not dollars, is what runs out; the cap is set a little under it so the server says so first
+        self.calls = int(os.environ.get("NML_DAILY_MODEL_CALLS", "0")) if calls is None else calls
         self.path = path or SETTINGS.runs_dir / "budget.json"
         self.store = store
         if self.store is None and os.environ.get("NML_BUDGET_DICT"):
@@ -82,8 +87,23 @@ class DailyBudget:
             day["usd"] = round(max(0.0, day["usd"] - reserved + actual), 6)
             self._put(day)
 
+    def model_call(self) -> bool:
+        """Count one call to the model server; False (and nothing counted) when today's call cap is reached."""
+        with _LOCK:
+            day = self._get()
+            if self.calls and day.get("calls", 0) >= self.calls:
+                return False
+            day["calls"] = day.get("calls", 0) + 1
+            self._put(day)
+            return True
+
+    def calls_left(self) -> int | None:
+        """Model calls left today, or None without a call cap."""
+        return max(0, self.calls - self._get().get("calls", 0)) if self.calls else None
+
     def state(self) -> dict:
-        return {**self._get(), "usd_cap": self.usd, "request_cap": self.requests, "day": self._key()}
+        return {"calls": 0, **self._get(), "usd_cap": self.usd, "request_cap": self.requests,
+                "calls_cap": self.calls or None, "day": self._key()}
 
 
 class VisitorLimit:

@@ -37,6 +37,7 @@ class JobError(RuntimeError):
 
 
 MODEL_ERRORS = ("ApiError", "IncompleteResponse")
+FREE_USED = "today's free reviews are used up; try the saved cases (new ones start again tomorrow, UTC)"
 
 
 def plain_reason(e: Exception) -> str:
@@ -44,6 +45,10 @@ def plain_reason(e: Exception) -> str:
     kind = getattr(e, "kind", None) or type(e).__name__
     if kind == "BudgetExceeded":
         return "the model budget ran out while it worked; try again tomorrow, saved results stay open"
+    if kind == "FreeQuotaUsed":
+        return FREE_USED
+    if kind == "ProviderRefused":
+        return "the model service refused this server's settings (its key or model); saved cases stay open"
     if kind in MODEL_ERRORS:
         return "the model service did not answer in time; try again in a few minutes"
     if kind == "ReplayMiss":
@@ -60,13 +65,14 @@ def ledgers_since(t: float) -> float:
 class Jobs:
     def __init__(self, runner, budget=None, reserve_usd: float = 0.50, store: Path | None = None, slots: int = 1,
                  busy: str = "another check is running; try again in a few minutes", plain: tuple = (),
-                 spent_since=ledgers_since):
+                 spent_since=ledgers_since, min_calls: int = 0):
         """runner(q) -> result dict (check.check's); budget: a DailyBudget in public mode, else None; slots: how many
         jobs may run at once; plain: exception types whose message is already a plain sentence for the visitor;
         spent_since(t): dollars recorded since t, charged for a job that fails (None charges the reservation)."""
         self.runner, self.budget, self.reserve_usd, self.spent_since = runner, budget, reserve_usd, spent_since
         self.store = store or SETTINGS.runs_dir / "checks" / "jobs"
         self.slots, self.busy, self.plain = slots, busy, plain
+        self.min_calls = min_calls  # model calls a job needs; with a daily call cap, fewer left today pauses it
         self.lock = threading.Lock()
         self.running: set[str] = set()
         self.done = threading.Condition(self.lock)
@@ -90,6 +96,9 @@ class Jobs:
         with self.lock:
             if len(self.running) >= self.slots:
                 raise Busy(self.busy)
+            left = getattr(self.budget, "calls_left", lambda: None)() if self.min_calls else None
+            if left is not None and left < self.min_calls:
+                raise Paused(FREE_USED)
             if self.budget is not None and not self.budget.reserve(self.reserve_usd):
                 raise Paused("checks are paused for today (the daily model budget is used up); saved cases stay open")
             self._prune()

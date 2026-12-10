@@ -18,7 +18,7 @@ import json
 import re
 import time
 
-from . import context, engineer, opendata, treatments
+from . import context, engineer, opendata, search, treatments
 from .agent import Tool, run_agent
 from .cache import atomic_write
 from .config import MODELS, SETTINGS
@@ -177,11 +177,27 @@ class Desk:
         self.receipts[rid] = {"tool": tool, "data": data, **({"query": query} if query else {})}
         return rid
 
+    def record_search(self, query: str, out: dict) -> None:
+        """A client-side search, kept like the server's web_search_call (the query and the results' titles and URLs)."""
+        self.web.append({"action": {"type": "search", "query": query},
+                         "results": [{k: r.get(k) for k in ("title", "url")} for r in out.get("results") or []][:8]})
+
     def collect(self, resp: dict) -> None:
         for o in resp.get("output", []):
             if o.get("type") == "web_search_call":
                 self.web.append({"action": o.get("action"), "results": [{k: r.get(k) for k in ("title", "url")}
                                                                        for r in o.get("results") or []][:8]})
+
+
+OPEN_DATA_SENTENCE = "Load the city's open datasets with tool search when you need more records. "
+OPEN_DATA_FLAT = "Query the city's open datasets (the tools named <city>_open_data__...) when you need more records. "
+MAX_SEARCHES = 6  # client-side searches in one case (a free search API has a monthly allowance)
+
+
+def flat_tools(tools: list[Tool]) -> list[Tool]:
+    """Deferred namespace tools ("ns.name") as plain functions ("ns__name", at most 64 characters), for a model
+    without tool search: every OpenAI-compatible endpoint takes them as ordinary tools."""
+    return [Tool(t.name.replace(".", "__")[:64], t.description, t.parameters, t.fn) for t in tools]
 
 
 def dataset_tools(city: str, desk: Desk) -> tuple[dict | None, list[Tool]]:
@@ -859,13 +875,19 @@ def run_case(task: str, city: str, client, letter_client=None, model_check_clien
     desk.task = task
     desk.final = None
     space, ds_tools = dataset_tools(city, desk)
-    server = [{"type": "web_search"}] + ([space, {"type": "tool_search"}] if space else [])
+    instructions, include = INSTRUCTIONS, ("web_search_call.results",)
+    if search.server_side(client):  # the Meta API: web search and tool search run on its server
+        server = [{"type": "web_search"}] + ([space, {"type": "tool_search"}] if space else [])
+    else:  # an OpenAI-compatible model (FREE_TIER.md): search runs here, and every dataset is a plain tool
+        server, include = None, ()
+        ds_tools = flat_tools(ds_tools) + [search.web_search_tool(desk.record_search, MAX_SEARCHES)]
+        instructions = INSTRUCTIONS.replace(OPEN_DATA_SENTENCE, OPEN_DATA_FLAT)
     t0 = time.time()
-    run = run_agent(client, MODEL, INSTRUCTIONS, task, core_tools(desk, letter_client, model_check_client, client, max_reads, sources_name_corner, required_source,
+    run = run_agent(client, MODEL, instructions, task, core_tools(desk, letter_client, model_check_client, client, max_reads, sources_name_corner, required_source,
                                                      claims_from_sources) + ds_tools,
                     max_turns, budget_usd, effort="low", tag=f"desk {task[:40]}", escalate_after=3,
                     required=("investigate",), governor=True, server_tools=server,
-                    include=("web_search_call.results",), on_response=desk.collect)
+                    include=include, on_response=desk.collect)
     rep = desk.report or {}
     return {"task": task, "city": city, "finished": desk.final is not None, "final": desk.final,
             "stopped": run.stopped, "turns": run.turns, "usd": round(run.usd, 4), "seconds": round(time.time() - t0, 1),

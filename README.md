@@ -54,6 +54,12 @@ conclusion (see [Limits](#limits)).
 | **Muse Voice Transcribe** | a spoken proposal from the site (`nml review --audio`) | the transcript goes through the same review |
 | **SAM 3.1** | counts people and cars in Seattle's traffic-camera frames (Corner Watch; command line only, `nml cameras`) | agreement between image and video modes |
 
+Every published number in this README and in [EVIDENCE.md](EVIDENCE.md) was measured with these models. The backend
+can also run on a free OpenAI-compatible model with free web search (`NML_PROVIDER=openai-compat`, see
+[FREE_TIER.md](FREE_TIER.md)); the same code gates check its output, but its results are measured and reported apart
+(`nml free-measure`, [validation/FREE_RESULTS.md](validation/FREE_RESULTS.md) once run) and none of the numbers here
+are claimed for it.
+
 ```
 a city      ──▶ Muse Spark 1.3 + web_search finds the agency's project pages ─▶ code opens each page: passage on it word for word
 your input ──▶ Muse Spark 1.3 (Meta Model API) works the case with checked tools
@@ -167,6 +173,10 @@ The live page runs on Modal (`nearmisslens/modal_web.py`) as one small container
 
 `modal deploy nearmisslens/modal_web.py` deploys it after `modal secret create nearmisslens-keys MODEL_API_KEY=… BASETEN_API_KEY=…`.
 
+**At no cost:** the same server runs in one Docker container (`Dockerfile`, `render.yaml` for Render's free plan) on a
+free model (Groq, OpenRouter or Gemini) with free web search (Tavily, or DuckDuckGo as a fallback), under a daily cap
+on model calls instead of dollars. Setup, limits and trade-offs are in [FREE_TIER.md](FREE_TIER.md).
+
 ## Where things are
 
 | Path | What it holds |
@@ -176,6 +186,7 @@ The live page runs on Modal (`nearmisslens/modal_web.py`) as one small container
 | `nearmisslens/engineer.py`, `brief.py`, `opendata.py`, `context.py`, `rootcause.py`, `jurisdiction.py`, `harm.py` | the checked tools: geocoding, crash records, patterns, fixes, road owners, costs |
 | `nearmisslens/treatments.py`, `falsify.py` | the causal gate |
 | `nearmisslens/app.py`, `budget.py`, `jobs.py`, `modal_web.py`, `web/` | the server, its limits and the page |
+| `nearmisslens/openclient.py`, `search.py`, `freemeasure.py`, `Dockerfile`, `render.yaml` | the free path: any OpenAI-compatible model, client-side web search, its checks and measurements, free hosting |
 | `nearmisslens/data/registry.json`, `fhwa_psc.json` | cities as data; the federal fixes and the limits of each study |
 | `validation/` | registered rules, results, independent reports, the proposals test set, the live case studies |
 | `replay/` | the public-data answers the no-key example reads, so it runs on a fresh clone |

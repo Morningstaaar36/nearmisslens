@@ -251,6 +251,12 @@
 "name": "168 Street & 93 Avenue",
 "city": "nyc"
 },
+"nyc|169th st & rev james a polite ave": {
+"lat": 40.828766,
+"lon": -73.8963937,
+"name": "169th St & Rev James A Polite Ave",
+"city": "nyc"
+},
 "nyc|170 street & jamaica avenue": {
 "lat": 40.707170825663,
 "lon": -73.7897497246031,
@@ -1313,10 +1319,22 @@
 "name": "East 167 Street & Webster Avenue",
 "city": "nyc"
 },
+"nyc|east 169th st & rev james a polite ave": {
+"lat": 40.828766,
+"lon": -73.8963937,
+"name": "East 169th St & Rev James A Polite Ave",
+"city": "nyc"
+},
 "nyc|east 169th street & prospect avenue": {
 "lat": 40.829423,
 "lon": -73.897569,
 "name": "East 169th Street & Prospect Avenue",
+"city": "nyc"
+},
+"nyc|east 169th street & rev james a polite avenue": {
+"lat": 40.828766,
+"lon": -73.8963937,
+"name": "East 169th Street & Rev James A Polite Avenue",
 "city": "nyc"
 },
 "nyc|east 169th street & reverend james a polite avenue": {
@@ -2115,6 +2133,12 @@
 "lat": 47.5534501,
 "lon": -122.316143,
 "name": "13th Avenue South & South Lucile Street",
+"city": "seattle"
+},
+"seattle|15th ave s & s lander st": {
+"lat": 47.5794787,
+"lon": -122.3134285,
+"name": "15th Ave S & S Lander St",
 "city": "seattle"
 },
 "seattle|15th avenue south & south lander street": {

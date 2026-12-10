@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+**The live backend on free tiers ([FREE_TIER.md](FREE_TIER.md))**
+- `NML_PROVIDER=openai-compat` runs every model role (the desk, the finder, a review, the red team, letters, corner
+  answers, the model-read claim check) on one OpenAI-compatible endpoint: presets for Groq, OpenRouter and Gemini, or any
+  base URL, model and key (`NML_LLM_PRESET`, `NML_LLM_BASE_URL`, `NML_LLM_MODEL`, `NML_LLM_KEY`). The default stays
+  `meta`, and the Meta path's requests and cache keys are unchanged.
+- Web search runs in this code for such a model (`nearmisslens/search.py`): Tavily first, DuckDuckGo (`ddgs`, the new
+  `free` extra) as a fallback, cached like every fetch, at most 6 searches a case. The city's datasets, loaded by tool
+  search on the Meta API, are plain tools there. A snippet is never a source: quotes are still checked on the page.
+- A free model is made to finish on its last turn, and after 12 tool calls (`NML_LLM_FORCE_AFTER`); a free tier's
+  daily allowance stops a job at once with "today's free reviews are used up; try the saved cases", and a refused key
+  says the server's settings are wrong instead of reading as an abstention.
+- A daily cap on model calls (`NML_DAILY_MODEL_CALLS`) beside the dollar cap; new jobs pause when fewer calls are left
+  than one needs (`NML_REVIEW_CALLS`). The page shows the calls left, which model answers, that the provider may keep
+  what is typed, and "Waking the live server" while a free host starts.
+- `nml free-check` tests the setup (a plain answer, a tool call, a structured answer, a search); `nml free-measure
+  reviews|checks` runs the published case sets on the free model and writes `validation/results/free/` and
+  `validation/FREE_RESULTS.md`, apart from the Muse Spark results.
+- `Dockerfile`, `.dockerignore` and `render.yaml` (Render's free plan); the server reads `PORT`. Measured in the
+  container at 512 MB and 0.1 CPU: 140 MB idle, 163 MB at most while investigating a new corner (122 s at 0.1 CPU).
+- Fixed: a failed letter or corner question on the live server raised a NameError instead of a plain message.
+- First measurement on Groq's free `gpt-oss-120b` (FREE_TIER.md, section 10): 5 of the 7 published reviews run, 3 published, 13 to 26 requests a review; the free tier's 200,000 tokens a day are about 6 reviews. A malformed tool call from the model is sampled again; a case stopped by a public data server's outage is labelled as such.
+
 **First-visit and trust fixes to the page**
 - The start page shows what the tool does and an example verdict at once (and a notice when JavaScript is off), not "Loading…".
 - A data bar under the task bar names the city, the crash dataset, the date range and when the records run to.

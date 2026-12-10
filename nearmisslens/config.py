@@ -81,5 +81,18 @@ MODELS = {"orchestrator": "muse-spark-1.3", "reader": "muse-spark-1.3-contributo
           "image": "muse-image-1.0", "large": "muse-wonder-1.0", "voice": "muse-voice-transcribe-1.0",
           "glimmer": "muse-glimmer"}
 
+PROVIDERS = ("meta", "openai-compat")
+
+
+def provider() -> str:
+    """Which model service the live backend uses (NML_PROVIDER): "meta" (default: Muse Spark on the Meta API, Muse
+    Spark Open on Baseten) or "openai-compat" (any OpenAI-compatible chat endpoint, e.g. a free tier; FREE_TIER.md).
+    Read on every call, so a test or a server can switch it through the environment."""
+    p = os.environ.get("NML_PROVIDER", "meta").strip().lower() or "meta"
+    if p not in PROVIDERS:
+        raise RuntimeError(f"NML_PROVIDER must be one of {', '.join(PROVIDERS)}, not {p!r}")
+    return p
+
+
 # a photo or camera frame whose mean grey level is below this is too dark to read: the answer is "unsure" by rule
 DARK_MEAN = 55.0

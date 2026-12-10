@@ -142,6 +142,8 @@ def run_agent(client: MetaClient, model: str, instructions: str, task: str, tool
         if governor and hasattr(client, "force_finish_after"):  # tells to_chat which tool to force when it forces one
             missing = [t for t in required if t not in called]
             payload["x_next_tool"] = missing[0] if missing else "finish"
+        if getattr(client, "turn_aware", False):  # an OpenAI-compatible free model: made to finish on its last turn
+            payload["x_turns_left"] = max_turns - turn + 1
         request = {k: v for k, v in payload.items() if k != "include"}
 
         def cost(resp):

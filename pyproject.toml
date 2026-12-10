@@ -39,6 +39,10 @@ narration = [
     "kokoro>=0.9.4",
     "soundfile>=0.14.0",
 ]
+# the free-tier backend (FREE_TIER.md): a keyless web search fallback (DuckDuckGo; unofficial, so second to Tavily)
+free = [
+    "ddgs>=9.0",
+]
 # deploying the hosted copilot, Muse Glimmer and the analyst's sandboxes on Modal
 hosting = [
     "modal>=1.6.3",

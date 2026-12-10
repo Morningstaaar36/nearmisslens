@@ -19,11 +19,18 @@ stores, where, and about whom.
 - **The static site** (GitHub Pages) has no server code and stores nothing. The page remembers nothing between visits.
   It loads a font from Google Fonts, the Leaflet map library from unpkg.com and map tiles from OpenStreetMap, so those
   services see the visitor's IP address, as with any page that uses them.
-- **The live endpoint** (Modal) keeps no request log and no IP addresses. Its daily caps are global counters (a date, a
+- **The live endpoint** (Modal, or a free host such as Render running the same container) keeps no request log and no IP addresses. Its daily caps are global counters (a date, a
   request count and a dollar amount). The hourly limit for one visitor holds a salted hash of the visitor's address in
   memory only; the salt is never saved, and each hash is dropped an hour after its last job. Searched addresses are
   sent to Nominatim and the cities' open-data APIs to answer the request. Proposals, claims and lists you submit are
   sent to Meta's models, and the review's memo and receipts are kept on the server's volume.
+- **A copy on a free model** (`NML_PROVIDER=openai-compat`, [FREE_TIER.md](FREE_TIER.md)) sends the same inputs to
+  that provider instead of Meta: proposals, claims, lists, questions, the pages the desk reads and the corner's records.
+  Some free tiers may use what they receive to improve their models (Google's Gemini API free tier says so; check the
+  terms of the provider you choose). The inputs are meant to be public data and news pages, but a visitor can type
+  anything into a text box, so a server on a free model says so on the page, under the task bar, and asks visitors not
+  to enter personal details. Its web searches go to Tavily (with this server's key) or DuckDuckGo: they carry the
+  search words the model chose, not the visitor's address. Its daily cap counts model calls (a date and a number).
 - **Letters** are drafted for you to review and send yourself. NearMissLens sends nothing.
 
 ## The desk, the 311 inbox and Corner Watch

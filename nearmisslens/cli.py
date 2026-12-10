@@ -238,6 +238,10 @@ def cmd_office(args) -> int:
 
 
 def _memo_client(open_weights: bool):
+    from .config import provider
+    if provider() == "openai-compat":  # the free provider (FREE_TIER.md)
+        from .openclient import chat_client
+        return chat_client()
     if open_weights:
         from .openclient import OpenWeightsClient
         return OpenWeightsClient()
@@ -282,7 +286,7 @@ def cmd_review(args) -> int:
     """Before you commit: a pre-commitment review of a proposed project (see nearmisslens/review.py)."""
     from . import review
     from .meta_client import MetaClient
-    from .openclient import OpenWeightsClient
+    from .openclient import chat_client, desk_client
     text, city = args.proposal, args.city
     if args.audio:  # a proposal spoken in the field: Muse Voice Transcribe, then the same review
         from .voice import spoken_proposal
@@ -295,7 +299,7 @@ def cmd_review(args) -> int:
     if not text or not city:
         print("give a proposal and --city, or --example N (nml review --list shows them)")
         return 2
-    r = review.review(text, city, MetaClient(SETTINGS), _letter_client() if args.letter else None, OpenWeightsClient(),
+    r = review.review(text, city, desk_client(), _letter_client() if args.letter else None, chat_client(),
                       budget_usd=args.budget)
     print(json.dumps({k: r.get(k) for k in ("status", "reason", "corner", "verdict_text", "cost_usd", "seconds", "saved")},
                      indent=1) if args.json else review.memo_md(r))
@@ -305,12 +309,12 @@ def cmd_review(args) -> int:
 def cmd_intake(args) -> int:
     """Program intake: an agency's pages read into a checked list of intersection projects (nearmisslens/intake.py)."""
     from . import intake, opendata
-    from .meta_client import MetaClient
+    from .openclient import desk_client
     c = opendata.city(args.city)
     if c is None:
         print(f"no registry city {args.city!r} (nml cities)")
         return 2
-    out = intake.extract(args.sources, c["name"], MetaClient(SETTINGS), include_completed=args.include_completed)
+    out = intake.extract(args.sources, c["name"], desk_client(), include_completed=args.include_completed)
     if args.json:
         print(json.dumps(out, indent=1))
     else:
@@ -327,8 +331,8 @@ def cmd_intake(args) -> int:
 def cmd_find(args) -> int:
     """Muse Spark finds an agency's project pages (or reports about a corner) on the web; code checks each page."""
     from . import finder
-    from .meta_client import MetaClient
-    client = MetaClient(SETTINGS)
+    from .openclient import desk_client
+    client = desk_client()
     out = finder.find(args.city, client, corner=args.corner) if args.corner else finder.find_projects(args.city, client)
     print(json.dumps(out, indent=1, default=str) if args.json else finder.report_md(out))
     return 0 if out["reports"] else 2
@@ -337,23 +341,22 @@ def cmd_find(args) -> int:
 def cmd_portfolio(args) -> int:
     """Program review: a list of proposals reviewed one by one, then ranked by code (see nearmisslens/portfolio.py)."""
     from . import portfolio
-    from .meta_client import MetaClient
-    from .openclient import OpenWeightsClient
+    from .openclient import chat_client, desk_client
     if args.from_url:
         from . import intake, opendata
         c = opendata.city(args.city or "")
         if c is None:
             print("give --city with --from-url (nml cities)")
             return 2
-        got = intake.extract(args.from_url, c["name"], MetaClient(SETTINGS))
+        got = intake.extract(args.from_url, c["name"], desk_client())
         print(f"intake: {len(got['projects'])} projects kept, {len(got['refused'])} refused, unreadable: "
               f"{', '.join(got['unreadable']) or 'none'} (${got['usd']})", file=sys.stderr)
         if not got["projects"]:
             return 2
         args.list, args.example = None, None
         text = json.dumps([{"text": x["text"]} for x in got["projects"]])
-        p = portfolio.run(text, c["id"], MetaClient(SETTINGS), _letter_client() if args.letter else None,
-                          OpenWeightsClient(), budget_usd=args.budget_total, per_review_usd=args.budget,
+        p = portfolio.run(text, c["id"], desk_client(), _letter_client() if args.letter else None,
+                          chat_client(), budget_usd=args.budget_total, per_review_usd=args.budget,
                           title=args.title or f"Program review: {len(got['projects'])} projects read from the agency's pages",
                           out_dir=Path(args.out) if args.out else None, workers=args.workers)
         print(portfolio.portfolio_md(p, p["title"]) + f"\nsaved: {p['out_dir']}")
@@ -368,7 +371,7 @@ def cmd_portfolio(args) -> int:
             return 2
         text = sys.stdin.read() if args.list == "-" else Path(args.list).read_text()
         city, title = args.city, args.title
-    p = portfolio.run(text, city, MetaClient(SETTINGS), _letter_client() if args.letter else None, OpenWeightsClient(),
+    p = portfolio.run(text, city, desk_client(), _letter_client() if args.letter else None, chat_client(),
                       budget_usd=args.budget_total, per_review_usd=args.budget, title=title,
                       out_dir=Path(args.out) if args.out else None, workers=args.workers)
     print(json.dumps({"totals": p["totals"], "budget_plan": p["budget_plan"], "saved": p["out_dir"]}, indent=1)
@@ -530,6 +533,14 @@ def cmd_plan(args) -> int:
 def cmd_pages(args) -> int:
     from pathlib import Path
     from . import pages
+    if args.live_only:
+        if not args.live:
+            print("give --live https://... with --live-only")
+            return 2
+        out = (Path(args.out) if args.out else pages.DOCS) / "index.html"
+        out.write_text(pages.page("static", args.live))
+        print(f"{out} now sends live tasks to {args.live}")
+        return 0
     lc = _memo_client(not args.meta) if args.letters else None
     mc = None
     if args.model_check:
@@ -635,7 +646,11 @@ def _letter_client():
     """Muse Spark Open on Baseten when its key is set (and always in replay, where the saved runs used it and no key
     is needed), else hosted Muse Spark: a letter never needs a second key."""
     import os
+    from .config import provider
     from .meta_client import MetaClient
+    if provider() == "openai-compat":  # the free provider writes the letter too (FREE_TIER.md)
+        from .openclient import chat_client
+        return chat_client()
     if os.environ.get("BASETEN_API_KEY") or SETTINGS.replay:
         from .openclient import OpenWeightsClient
         return OpenWeightsClient()
@@ -644,8 +659,8 @@ def _letter_client():
 
 def cmd_check(args) -> int:
     from . import check
-    from .meta_client import MetaClient
-    client = MetaClient(SETTINGS)
+    from .openclient import desk_client
+    client = desk_client()
     if args.example is not None:
         ex = check.example(args.example)
         args.input, args.city, args.kind, args.photo, args.address = (ex["input"], ex["city"], ex.get("kind"),
@@ -709,6 +724,25 @@ def cmd_citywide(args) -> int:
     city = args.city or citywide.cities()[0]
     df = citywide.screen(city)
     print(json.dumps(citywide.write(df, city=city), indent=1))
+    return 0
+
+
+def cmd_free_check(_args) -> int:
+    from . import freemeasure
+    rows = freemeasure.doctor()
+    for step, ok, detail in rows:
+        print(f"{'ok  ' if ok else 'FAIL'} {step}: {detail}")
+    return 0 if all(ok for step, ok, _ in rows if step != "structured answer") else 1
+
+
+def cmd_free_measure(args) -> int:
+    from . import freemeasure
+    res = freemeasure.run(args.set, args.limit, tuple(args.rerun))
+    if res["cases"]:
+        print(json.dumps(freemeasure.summary(res), indent=1))
+    if res.get("stopped"):
+        print(f"stopped: {res['stopped']}; run the same command tomorrow to resume")
+    print(f"results: {freemeasure.results_path(args.set)}; report: {freemeasure.REPORT}")
     return 0
 
 
@@ -908,6 +942,11 @@ def main(argv: list[str] | None = None) -> int:
                     "each becomes its line's take")
     tm = sub.add_parser("treatments", help="city treatment studies with the causal gate (validation/studies/*.json)")
     tm.add_argument("study", nargs="*", help="study ids (default: all registered studies)")
+    fc = sub.add_parser("free-check", help="is the free model provider set up? (NML_PROVIDER=openai-compat; FREE_TIER.md)")
+    fm = sub.add_parser("free-measure", help="run a published case set on the free model; results apart from Muse Spark's")
+    fm.add_argument("set", choices=["reviews", "checks"])
+    fm.add_argument("--limit", type=int, help="run at most this many new cases now (the rest resume next time)")
+    fm.add_argument("--rerun", nargs="*", default=[], help="case ids to run again (e.g. after a data server's outage)")
     ap = sub.add_parser("app", help="Junction Safety Copilot web app on 127.0.0.1")
     ap.add_argument("--port", type=int, default=8770)
     ap.add_argument("--illustrate", action="store_true")
@@ -935,6 +974,8 @@ def main(argv: list[str] | None = None) -> int:
     pg2.add_argument("--saved-only", action="store_true", help="only corners already built (a quick preview)")
     pg2.add_argument("--model-check", action="store_true", help="recheck agent cases with the model-read check too (T20b)")
     pg2.add_argument("--out", help="write somewhere other than docs/")
+    pg2.add_argument("--live-only", action="store_true", help="only point the page at --live (rewrite index.html; "
+                     "no data needed), e.g. after deploying the free backend")
     st = sub.add_parser("selftest", help="end-to-end check on real data and cached model responses")
     st.add_argument("--live", action="store_true", help="allow Meta API calls for missing cache entries")
     args = parser.parse_args(argv)
@@ -980,7 +1021,8 @@ def run_command(args) -> int:
             "experiment": cmd_experiment, "bench": cmd_bench, "ask": cmd_ask, "context": cmd_context,
             "office": cmd_office, "brief": cmd_brief, "discover": cmd_discover, "add-city": cmd_add_city, "check": cmd_check, "cities": cmd_cities, "citywide": cmd_citywide, "treatments": cmd_treatments,
             "voice-studio": cmd_voice_studio, "programs": cmd_programs, "gate": cmd_gate,
-            "app": cmd_app, "engineer": cmd_engineer, "pages": cmd_pages, "plan": cmd_plan, "agent-cases": cmd_agent_cases, "cameras": cmd_cameras, "desk": cmd_desk, "check-run": cmd_check_run, "review": cmd_review, "portfolio": cmd_portfolio, "intake": cmd_intake, "find": cmd_find, "intake-run": cmd_intake_run, "corner-count": cmd_corner_count, "portfolio-run": cmd_portfolio_run, "review-run": cmd_review_run, "alone": cmd_alone, "pack-cache": cmd_pack_cache, "ask-engineer": cmd_ask_engineer}[args.cmd](args)
+            "app": cmd_app, "engineer": cmd_engineer, "pages": cmd_pages, "plan": cmd_plan, "agent-cases": cmd_agent_cases, "cameras": cmd_cameras, "desk": cmd_desk, "check-run": cmd_check_run, "review": cmd_review, "portfolio": cmd_portfolio, "intake": cmd_intake, "find": cmd_find, "intake-run": cmd_intake_run, "corner-count": cmd_corner_count, "portfolio-run": cmd_portfolio_run, "review-run": cmd_review_run, "alone": cmd_alone, "pack-cache": cmd_pack_cache, "ask-engineer": cmd_ask_engineer,
+            "free-check": cmd_free_check, "free-measure": cmd_free_measure}[args.cmd](args)
 
 
 if __name__ == "__main__":

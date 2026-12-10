@@ -32,6 +32,7 @@ from urllib.parse import unquote, urlparse
 from . import brief, context, engineer, letter
 from . import __version__
 from .budget import DailyBudget, VisitorLimit
+from .jobs import FREE_USED, plain_reason
 from .config import ROOT, SETTINGS, asof
 from .evaluate import RESULTS_DIR
 
@@ -62,6 +63,12 @@ def repo_url() -> str:
 
 FIND_RESERVE_USD = 0.50  # a web search for pages ($0.10 to $0.20) and reading their projects (up to $0.20)
 PROGRAM_REVIEW_USD = 0.20  # each proposal's Meta cap within a program (a review costs about $0.04); 4 reserve $1.00
+# with a free model (NML_PROVIDER=openai-compat): the model calls one review needs, so a new one does not start with
+# fewer left today; set from the measured requests per review (FREE_TIER.md, step 4)
+REVIEW_CALLS = int(os.environ.get("NML_REVIEW_CALLS", "25"))  # measured: 13 to 26 a review on Groq
+FREE_NOTE = ("This server runs a free model instead of Muse Spark. The same code checks every number and quote, but the "
+             "published results on this site were measured with Muse Spark. The free provider may use what you type "
+             "to improve its models: do not enter personal details.")
 
 
 class BadRequest(ValueError):
@@ -143,16 +150,21 @@ def evidence() -> dict:
 
 
 def serve(port: int = 8770, open_weights: bool = True, illustrate: bool = False) -> int:
+    from .config import provider
     from .meta_client import MetaClient
-    if open_weights:
-        from .openclient import OpenWeightsClient
-        memo_client = OpenWeightsClient()
-    else:
-        memo_client = MetaClient(SETTINGS)
-    from .pages import page
-    html = page("live").encode()
+    from .openclient import OpenWeightsClient, free_client
+    port = int(os.environ.get("PORT") or port)  # a host that assigns the port (Render, Cloud Run) sets PORT
     public = os.environ.get("NML_PUBLIC") == "1"
     budget = DailyBudget()
+    free = provider() == "openai-compat"
+    if free:  # FREE_TIER.md: one free OpenAI-compatible model for every role, under a daily cap on its calls
+        desk_client = memo_client = red_team_client = free_client(budget.model_call if public else None)
+    else:
+        memo_client = OpenWeightsClient() if open_weights else MetaClient(SETTINGS)
+        desk_client = MetaClient(SETTINGS)
+        red_team_client = None  # a fresh Muse Spark Open client per review, as before
+    from .pages import page
+    html = page("live").encode()
     visitors = VisitorLimit()
     started = time.time()
 
@@ -160,39 +172,46 @@ def serve(port: int = 8770, open_weights: bool = True, illustrate: bool = False)
         """What the page tells a visitor about this server: records date, today's budget left, where the source is."""
         out = {"version": __version__, "records_as_of": asof().isoformat(), "repository": repo_url(), "public": public,
                "visitor_jobs_per_hour": visitors.jobs if public else None}
+        if free:  # the page says which model answers, and that a free tier may train on what is typed
+            out.update(provider="openai-compat", model=desk_client.label(), free_training_note=FREE_NOTE)
         if public:
             day = budget.state()
-            out["budget_left_usd"] = round(max(0.0, day["usd_cap"] - day["usd"]), 2)
-            out["budget_usd"] = day["usd_cap"]
-            out["review_reserve_usd"] = CHECK_BUDGET_USD + reviews.RED_TEAM_BUDGET_USD  # held while a review runs
             out["budget_resets_utc"] = budget.resets().isoformat()
+            if free:
+                out["model_calls_left"], out["model_calls"] = budget.calls_left(), budget.calls or None
+                out["review_calls"] = REVIEW_CALLS  # a review needs about this many; fewer left pauses new ones
+            else:
+                out["budget_left_usd"] = round(max(0.0, day["usd_cap"] - day["usd"]), 2)
+                out["budget_usd"] = day["usd_cap"]
+                out["review_reserve_usd"] = CHECK_BUDGET_USD + reviews.RED_TEAM_BUDGET_USD  # held while a review runs
         return out
     from . import check
     from .jobs import Busy, Jobs, Paused
-    desk_client = MetaClient(SETTINGS)
+    calls = REVIEW_CALLS if free else 0
     jobs = Jobs(lambda q: check.check(q["input"], q["city"], kind=q.get("kind"), photo=q.get("photo"),
                                       address=q.get("address"), budget_usd=CHECK_BUDGET_USD, client=desk_client,
                                       letter_client=memo_client, model_check_client=desk_client),
-                budget if public else None, CHECK_BUDGET_USD)
+                budget if public else None, CHECK_BUDGET_USD, min_calls=calls)
 
     from . import review as reviews
-    from .openclient import OpenWeightsClient
-    reviewing = Jobs(lambda q: reviews.review(q["proposal"], q["city"], desk_client, memo_client, OpenWeightsClient(),
-                                              budget_usd=CHECK_BUDGET_USD),
+    reviewing = Jobs(lambda q: reviews.review(q["proposal"], q["city"], desk_client, memo_client,
+                                              red_team_client or OpenWeightsClient(), budget_usd=CHECK_BUDGET_USD),
                      budget if public else None, CHECK_BUDGET_USD + reviews.RED_TEAM_BUDGET_USD,
-                     SETTINGS.runs_dir / "reviews" / "jobs", busy="another review is running; try again in a few minutes")
+                     SETTINGS.runs_dir / "reviews" / "jobs", busy="another review is running; try again in a few minutes",
+                     min_calls=calls)
 
     from . import portfolio as programs
 
     def program(q: dict) -> dict:
-        p = programs.run(q["proposals"], q["city"], desk_client, None, OpenWeightsClient(),
+        p = programs.run(q["proposals"], q["city"], desk_client, None, red_team_client or OpenWeightsClient(),
                          budget_usd=q.get("budget_total"), per_review_usd=PROGRAM_REVIEW_USD,
                          title=f"Program review: {len(programs.read_list(q['proposals']))} proposals")
         return {**p, "markdown": programs.portfolio_md(p, p["title"]),
                 "cost_usd": {"reviews": p["totals"]["review_cost_usd"]}}
     programming = Jobs(program, budget if public else None,
                        PROGRAM_ITEMS * (PROGRAM_REVIEW_USD + reviews.RED_TEAM_BUDGET_USD),
-                       SETTINGS.runs_dir / "programs" / "jobs", busy="another program review is running; try again later")
+                       SETTINGS.runs_dir / "programs" / "jobs", busy="another program review is running; try again later",
+                       min_calls=2 * calls)
 
     from . import finder
 
@@ -201,7 +220,12 @@ def serve(port: int = 8770, open_weights: bool = True, illustrate: bool = False)
             finder.find_projects(q["city"], desk_client)
         return {**r, "cost_usd": {"find": r["usd"]}}
     finds = Jobs(finding, budget if public else None, FIND_RESERVE_USD, SETTINGS.runs_dir / "finds" / "jobs",
-                 busy="another web search is running; try again in a minute")
+                 busy="another web search is running; try again in a minute", min_calls=calls // 2)
+
+    def calls_used(need: int = 2) -> bool:
+        """With a free model under a daily call cap: too few calls left today for a short task (a letter, a question)."""
+        left = budget.calls_left() if free and public else None
+        return left is not None and left < need
 
     def investigate(q: dict) -> dict:
         lat, lon, name = brief.geocode(q["address"])
@@ -329,6 +353,8 @@ def serve(port: int = 8770, open_weights: bool = True, illustrate: bool = False)
                     return self._json(200, rec["result"])
                 if path == "/letter":
                     name, lat, lon = point(q)
+                    if calls_used():
+                        return self._json(429, {"error": FREE_USED})
                     if public and not budget.reserve(LETTER_RESERVE_USD):
                         return self._json(429, {"error": "letter drafting is paused for today (the daily model "
                                                          "budget is used up); the facts above are still complete"})
@@ -410,6 +436,8 @@ def serve(port: int = 8770, open_weights: bool = True, illustrate: bool = False)
                 if path == "/ask":
                     from . import askeng
                     city, slug, text = question(q)
+                    if calls_used():
+                        return self._json(429, {"error": FREE_USED})
                     if public and not budget.reserve(ASK_RESERVE_USD):
                         return self._json(429, {"error": "questions are paused for today (the daily model budget is "
                                                          "used up); the corner's case above is complete"})
@@ -434,7 +462,8 @@ def serve(port: int = 8770, open_weights: bool = True, illustrate: bool = False)
             pass
 
     server = ThreadingHTTPServer((os.environ.get("NML_HOST", "127.0.0.1"), port), H)  # bound before it says so
-    print(f"NearMissLens copilot: http://127.0.0.1:{port}  (letters on "
-          f"{'Muse Spark Open, Baseten' if open_weights else 'the Meta API'}; Ctrl+C to stop)", flush=True)
+    models = (f"every model call on {desk_client.label()} (free tier)" if free else
+              f"letters on {'Muse Spark Open, Baseten' if open_weights else 'the Meta API'}")
+    print(f"NearMissLens copilot: http://127.0.0.1:{port}  ({models}; Ctrl+C to stop)", flush=True)
     server.serve_forever()
     return 0

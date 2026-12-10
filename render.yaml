@@ -1,0 +1,21 @@
+# Render Blueprint for the free live backend (FREE_TIER.md). New > Blueprint in the Render dashboard, pick this
+# repository; Render builds the Dockerfile and asks for the two secret values below (they are never in the repo).
+services:
+  - type: web
+    name: nearmisslens
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NML_LLM_KEY        # the free model's API key (Groq by default: console.groq.com > API Keys)
+        sync: false
+      - key: TAVILY_API_KEY     # web search (app.tavily.com); leave empty to use the keyless DuckDuckGo fallback only
+        sync: false
+      - key: NML_LLM_PRESET     # groq, openrouter or gemini
+        value: groq
+      - key: NML_DAILY_MODEL_CALLS  # Groq's free gpt-oss-120b allows 200,000 tokens a day: about 6 reviews of ~20 calls
+        value: "120"
+      - key: NML_ALLOWED_ORIGINS    # the static site that may call this server
+        value: https://morningstaaar36.github.io

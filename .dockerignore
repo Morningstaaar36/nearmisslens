@@ -1,0 +1,17 @@
+.git
+.github
+.venv
+.pytest_cache
+**/__pycache__
+cache
+runs
+data
+tests
+replay
+docs/video
+docs/img
+*.mp4
+*.mov
+*.webm
+*.zip
+.env

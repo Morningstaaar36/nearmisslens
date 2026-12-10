@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 
-from . import opendata, orchestrator
+from . import opendata, orchestrator, search
 from .agent import Tool, run_agent
 from .config import asof
 
@@ -134,11 +134,15 @@ def find(city_id: str, client, corner: str | None = None, budget_usd: float = 0.
             if o.get("type") == "web_search_call":
                 searches.append((o.get("action") or {}).get("query"))
 
+    server, include = [{"type": "web_search"}], ("web_search_call.results",)
+    if not search.server_side(client):  # an OpenAI-compatible model: this code searches, at most MAX_SEARCHES times
+        server, include = None, ()
+        tools.append(search.web_search_tool(lambda q, _out: searches.append(q), MAX_SEARCHES))
     run = run_agent(client, orchestrator.MODEL, INSTRUCTIONS.format(n=MAX_REPORTS, kinds=", ".join(KINDS), searches=MAX_SEARCHES,
                                                                        reads=MAX_READS), task, tools,
                     14, budget_usd, effort="low", tag=f"find {city_id} {corner or 'projects'}",
-                    required=("submit_reports",), governor=True, server_tools=[{"type": "web_search"}],
-                    include=("web_search_call.results",), on_response=collect)
+                    required=("submit_reports",), governor=True, server_tools=server,
+                    include=include, on_response=collect)
     # pages Muse Spark opened and that name the city but were never submitted: listed apart, never as found reports
     named = re.search(r"\(([^)]+)\)", city.get("agency") or "")
     too_old = {r["url"] for r in refused if str(r.get("why", "")).startswith("published in")}

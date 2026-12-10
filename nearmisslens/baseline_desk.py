@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import time
 
-from . import orchestrator
+from . import orchestrator, search
 from .agent import Tool, run_agent
 from .config import MODELS, SETTINGS, portable
 from .evaluate import RESULTS_DIR
@@ -34,9 +34,13 @@ def run_case(task: str, client, budget_usd: float = 0.30, max_turns: int = 8) ->
                   obj({"summary": txt, "findings": {"type": "array", "items": txt},
                        "sources": {"type": "array", "items": obj({"url": txt, "quote": txt}, ["url", "quote"])}},
                       ["summary", "findings", "sources"]), finish)]
+    server, include = [{"type": "web_search"}], ("web_search_call.results",)
+    if not search.server_side(client):  # an OpenAI-compatible model: the same search, run by this code
+        server, include = None, ()
+        tools.append(search.web_search_tool(max_searches=orchestrator.MAX_SEARCHES))
     t0 = time.time()
     run = run_agent(client, MODEL, INSTRUCTIONS, task, tools, max_turns, budget_usd, effort="low",
-                    tag=f"alone {task[:40]}", server_tools=[{"type": "web_search"}], include=("web_search_call.results",))
+                    tag=f"alone {task[:40]}", server_tools=server, include=include)
     return {"task": task, "finished": bool(out), "final": out or None, "stopped": run.stopped, "turns": run.turns,
             "usd": round(run.usd, 4), "seconds": round(time.time() - t0, 1)}
 
